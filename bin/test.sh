@@ -11,6 +11,21 @@ if [[ "${1:-}" == "--visual" ]]; then
   exec_args=()
   shift
 fi
-for suite in m1 m2; do
-  "${GODOT_BIN:-godot}" --path "$project_root" "${exec_args[@]}" --script "res://tests/${suite}_test.gd" "$@"
+for suite in m1 m2 m3 m4; do
+  suite_log="$test_home/$suite.txt"
+  if ! "${GODOT_BIN:-godot}" --path "$project_root" "${exec_args[@]}" --script "res://tests/${suite}_test.gd" "$@" > "$suite_log" 2>&1; then
+    cat "$suite_log"
+    exit 1
+  fi
+  cat "$suite_log"
+  suite_passed=false
+  suite_error=false
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^RESULT.*[[:space:]]0[[:space:]]failures$ ]]; then suite_passed=true; fi
+    if [[ "$line" == "SCRIPT ERROR:"* || "$line" == "ERROR:"* || "$line" == "FAIL "* ]]; then suite_error=true; fi
+  done < "$suite_log"
+  if [[ "$suite_passed" != true || "$suite_error" == true ]]; then
+    echo "Falha na suíte $suite: resultado ausente ou erro do Godot." >&2
+    exit 1
+  fi
 done

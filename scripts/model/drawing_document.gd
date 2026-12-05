@@ -2,15 +2,66 @@ extends Resource
 
 signal pixels_changed(keys: Array)
 signal history_changed
+signal layers_changed
+signal frames_changed
+signal animation_changed
+const Frame = preload("res://scripts/model/drawing_frame.gd")
+const MAX_FRAMES := 240
+const Layer = preload("res://scripts/model/drawing_layer.gd")
 const TILE_SIZE := 64
 const MAX_DIMENSION := 8192
+const MAX_LAYERS := 128
 const HISTORY_LIMIT := 50
 const HISTORY_BYTES := 64 * 1024 * 1024
 var dimensions := Vector2i(1920, 1080)
-var tiles: Dictionary = {}
+# Ordered from bottom to top. Layer IDs remain stable across undo and redo.
+var frames: Array[Resource] = []
+var active_frame_id := 1
+var next_frame_id := 2
+var fps := 12
+var loop := true
+var layers: Array[Resource]:
+	get:
+		return active_frame().layers
+var active_layer_id: int:
+	get:
+		return active_frame().active_layer_id
+	set(value):
+		active_frame().active_layer_id = value
+var next_layer_id := 2
+var tiles: Dictionary:
+	get:
+		return active_layer().tiles
 var undo_stack: Array[Dictionary] = []
 var redo_stack: Array[Dictionary] = []
 var history_bytes := 0
+var state_id := 0
+var saved_state_id := 0
+var next_state_id := 1
+
+func _init() -> void:
+	var frame := Frame.new()
+	frame.layers.append(Layer.new())
+	frames.append(frame)
+
+func active_frame() -> Resource:
+	return find_frame(active_frame_id)
+
+func find_frame(identifier: int) -> Resource:
+	for frame in frames:
+		if frame.id == identifier:
+			return frame
+	return null
+
+func select_frame(identifier: int) -> void:
+	if find_frame(identifier) != null and active_frame_id != identifier:
+		active_frame_id = identifier
+		layers_changed.emit()
+		frames_changed.emit()
+
+func _frame_layers(identifier := -1) -> Array[Resource]:
+	var frame := active_frame() if identifier < 0 else find_frame(identifier)
+	return frame.layers if frame != null else []
 
 static func validation_error(width_text: String, height_text: String) -> String:
 	if not width_text.is_valid_int() or not height_text.is_valid_int():
@@ -21,47 +72,219 @@ static func validation_error(width_text: String, height_text: String) -> String:
 		return "Cada dimensão deve estar entre 1 e %d pixels." % MAX_DIMENSION
 	return ""
 
+func active_layer() -> Resource:
+	return find_layer(active_layer_id)
+
+func find_layer(identifier: int, frame_id := -1) -> Resource:
+	for layer in _frame_layers(frame_id):
+		if layer.id == identifier:
+			return layer
+	return null
+
+func select_layer(identifier: int) -> void:
+	if find_layer(identifier) != null and active_layer_id != identifier:
+		active_layer_id = identifier
+		layers_changed.emit()
+
+func is_modified() -> bool:
+	return state_id != saved_state_id
+
+func mark_saved() -> void:
+	saved_state_id = state_id
+	history_changed.emit()
+
 func contains_pixel(point: Vector2i) -> bool:
 	return point.x >= 0 and point.y >= 0 and point.x < dimensions.x and point.y < dimensions.y
 
-func get_pixel(point: Vector2i) -> Color:
+func layer_pixel(layer: Resource, point: Vector2i) -> Color:
 	if not contains_pixel(point):
 		return Color.TRANSPARENT
 	var key := Vector2i(point.x / TILE_SIZE, point.y / TILE_SIZE)
-	if not tiles.has(key):
+	if not layer.tiles.has(key):
 		return Color.TRANSPARENT
-	return tiles[key].get_pixel(point.x % TILE_SIZE, point.y % TILE_SIZE)
+	return layer.tiles[key].get_pixel(point.x % TILE_SIZE, point.y % TILE_SIZE)
 
-func apply_patch(patch: Dictionary) -> void:
+func get_pixel(point: Vector2i, frame_id := -1) -> Color:
+	var result := Color.TRANSPARENT
+	for layer in _frame_layers(frame_id):
+		if layer.visible and layer.opacity > 0:
+			var color := layer_pixel(layer, point)
+			color.a *= layer.opacity
+			result = result.blend(color)
+	return result
+
+func composite_keys(frame_id := -1) -> Array:
+	var keys: Dictionary = {}
+	for layer in _frame_layers(frame_id):
+		if layer.visible and layer.opacity > 0:
+			for key in layer.tiles:
+				keys[key] = true
+	return keys.keys()
+
+func composite_tile(key: Vector2i, frame_id := -1) -> Image:
+	var result: Image
+	for layer in _frame_layers(frame_id):
+		if not layer.visible or layer.opacity <= 0 or not layer.tiles.has(key):
+			continue
+		if result == null:
+			result = Image.create(TILE_SIZE, TILE_SIZE, false, Image.FORMAT_RGBA8)
+		var source: Image = layer.tiles[key]
+		if layer.opacity < 1:
+			source = source.duplicate()
+			for y in range(TILE_SIZE):
+				for x in range(TILE_SIZE):
+					var color := source.get_pixel(x, y)
+					color.a *= layer.opacity
+					source.set_pixel(x, y, color)
+		result.blend_rect(source, Rect2i(0, 0, TILE_SIZE, TILE_SIZE), Vector2i.ZERO)
+	return result
+
+func composite_image(frame_id := -1) -> Image:
+	var image := Image.create(dimensions.x, dimensions.y, false, Image.FORMAT_RGBA8)
+	for key in composite_keys(frame_id):
+		var source := composite_tile(key, frame_id)
+		image.blit_rect(source, Rect2i(0, 0, TILE_SIZE, TILE_SIZE), key * TILE_SIZE)
+	return image
+
+func _layer_snapshot() -> Dictionary:
+	var entries: Array = []
+	for layer in layers:
+		entries.append({"layer": layer, "name": layer.name, "visible": layer.visible, "opacity": layer.opacity})
+	return {"entries": entries, "active": active_layer_id, "frame": active_frame()}
+
+func _restore_layers(snapshot: Dictionary) -> void:
+	var frame: Resource = snapshot.frame
+	frame.layers.clear()
+	for entry in snapshot.entries:
+		var layer: Resource = entry.layer
+		layer.name = entry.name
+		layer.visible = entry.visible
+		layer.opacity = entry.opacity
+		frame.layers.append(layer)
+	frame.active_layer_id = snapshot.active
+	layers_changed.emit()
+	animation_changed.emit()
+
+func _record_layers(before: Dictionary, cost := 512) -> void:
+	_record({"kind": "layers", "before": before, "after": _layer_snapshot(), "bytes": cost})
+	layers_changed.emit()
+	animation_changed.emit()
+
+func add_layer(title := "", imported: Dictionary = {}) -> Resource:
+	if layers.size() >= MAX_LAYERS:
+		return null
+	var before := _layer_snapshot()
+	if next_layer_id > 2147483647:
+		next_layer_id = 1
+	while _layer_id_exists(next_layer_id):
+		next_layer_id += 1
+	var layer := Layer.new(next_layer_id, title if not title.strip_edges().is_empty() else "Camada %d" % next_layer_id)
+	next_layer_id += 1
+	layer.tiles = imported
+	layers.append(layer)
+	active_layer_id = layer.id
+	_record_layers(before, _tile_bytes(imported) + 512)
+	return layer
+
+func rename_layer(title: String) -> bool:
+	var cleaned := title.strip_edges()
+	if cleaned.is_empty() or cleaned.length() > 128:
+		return false
+	if active_layer().name != cleaned:
+		var before := _layer_snapshot()
+		active_layer().name = cleaned
+		_record_layers(before)
+	return true
+
+func set_layer_visible(value: bool) -> void:
+	if active_layer().visible != value:
+		var before := _layer_snapshot()
+		active_layer().visible = value
+		_record_layers(before)
+
+func set_layer_opacity(value: float) -> void:
+	if not is_finite(value):
+		return
+	value = clampf(value, 0, 1)
+	if not is_equal_approx(active_layer().opacity, value):
+		var before := _layer_snapshot()
+		active_layer().opacity = value
+		_record_layers(before)
+
+func move_layer(direction: int) -> void:
+	var index := layers.find(active_layer())
+	var destination := clampi(index + direction, 0, layers.size() - 1)
+	if destination != index:
+		var before := _layer_snapshot()
+		var layer: Resource = layers.pop_at(index)
+		layers.insert(destination, layer)
+		_record_layers(before)
+
+func delete_layer() -> bool:
+	if layers.size() == 1:
+		return false
+	var before := _layer_snapshot()
+	var index := layers.find(active_layer())
+	var cost := _tile_bytes(active_layer().tiles) + 512
+	layers.remove_at(index)
+	active_layer_id = layers[mini(index, layers.size() - 1)].id
+	_record_layers(before, cost)
+	return true
+
+func _tile_bytes(patch: Dictionary) -> int:
+	var cost := 0
+	for image in patch.values():
+		if image != null:
+			cost += image.get_data().size()
+	return cost
+
+func apply_patch(patch: Dictionary, identifier: int, frame_id := -1) -> void:
+	var layer := find_layer(identifier, frame_id)
+	if layer == null:
+		return
 	for key in patch:
 		if patch[key] == null:
-			tiles.erase(key)
+			layer.tiles.erase(key)
 		else:
-			tiles[key] = patch[key].duplicate()
+			layer.tiles[key] = patch[key].duplicate()
 	pixels_changed.emit(patch.keys())
+	animation_changed.emit()
 
-func record_stroke(before: Dictionary, after: Dictionary) -> void:
+func record_stroke(before: Dictionary, after: Dictionary, identifier := -1, frame_id := -1) -> void:
 	if before.is_empty():
 		return
-	for entry in redo_stack:
-		history_bytes -= entry.bytes
+	_record({"kind": "stroke", "frame": active_frame_id if frame_id < 0 else frame_id, "layer": active_layer_id if identifier < 0 else identifier,
+		"before": before, "after": after, "bytes": _tile_bytes(before) + _tile_bytes(after)})
+	animation_changed.emit()
+
+func _record(entry: Dictionary) -> void:
+	for future in redo_stack:
+		history_bytes -= future.bytes
 	redo_stack.clear()
-	var cost := 0
-	for patch in [before, after]:
-		for image in patch.values():
-			if image != null:
-				cost += image.get_data().size()
-	undo_stack.append({"before": before, "after": after, "bytes": cost})
-	history_bytes += cost
+	entry["before_state"] = state_id
+	state_id = next_state_id
+	next_state_id += 1
+	entry["after_state"] = state_id
+	undo_stack.append(entry)
+	history_bytes += entry.bytes
 	while undo_stack.size() > HISTORY_LIMIT or history_bytes > HISTORY_BYTES:
 		history_bytes -= undo_stack.pop_front().bytes
 	history_changed.emit()
+
+func _apply_entry(entry: Dictionary, phase: String) -> void:
+	if entry.kind == "layers":
+		_restore_layers(entry[phase])
+	elif entry.kind == "frames":
+		_restore_frames(entry[phase])
+	else:
+		apply_patch(entry[phase], entry.layer, entry.frame)
 
 func undo() -> void:
 	if undo_stack.is_empty():
 		return
 	var entry: Dictionary = undo_stack.pop_back()
-	apply_patch(entry.before)
+	_apply_entry(entry, "before")
+	state_id = entry.before_state
 	redo_stack.append(entry)
 	history_changed.emit()
 
@@ -69,6 +292,128 @@ func redo() -> void:
 	if redo_stack.is_empty():
 		return
 	var entry: Dictionary = redo_stack.pop_back()
-	apply_patch(entry.after)
+	_apply_entry(entry, "after")
+	state_id = entry.after_state
 	undo_stack.append(entry)
 	history_changed.emit()
+
+func _layer_id_exists(identifier: int) -> bool:
+	for frame in frames:
+		if find_layer(identifier, frame.id) != null:
+			return true
+	return false
+
+func _frames_snapshot() -> Dictionary:
+	var entries: Array = []
+	for frame in frames:
+		entries.append({"frame": frame, "duration": frame.duration_ticks})
+	return {"entries": entries, "active": active_frame_id, "fps": fps, "loop": loop}
+
+func _restore_frames(snapshot: Dictionary) -> void:
+	frames.clear()
+	for entry in snapshot.entries:
+		entry.frame.duration_ticks = entry.duration
+		frames.append(entry.frame)
+	active_frame_id = snapshot.active
+	fps = snapshot.fps
+	loop = snapshot.loop
+	layers_changed.emit()
+	frames_changed.emit()
+	animation_changed.emit()
+
+func _record_frames(before: Dictionary, cost := 512) -> void:
+	_record({"kind": "frames", "before": before, "after": _frames_snapshot(), "bytes": cost})
+	layers_changed.emit()
+	frames_changed.emit()
+	animation_changed.emit()
+
+func add_frame(duplicate_pixels := false) -> Resource:
+	if frames.size() >= MAX_FRAMES:
+		return null
+	var before := _frames_snapshot()
+	if next_frame_id > 2147483647:
+		next_frame_id = 1
+	while find_frame(next_frame_id) != null:
+		next_frame_id += 1
+	var frame := Frame.new(next_frame_id)
+	next_frame_id += 1
+	var source := active_frame()
+	frame.duration_ticks = source.duration_ticks
+	var cost := 512
+	for original in source.layers:
+		if next_layer_id > 2147483647:
+			next_layer_id = 1
+		while _layer_id_exists(next_layer_id):
+			next_layer_id += 1
+		var layer := Layer.new(next_layer_id, original.name)
+		next_layer_id += 1
+		layer.visible = original.visible
+		layer.opacity = original.opacity
+		if duplicate_pixels:
+			for key in original.tiles:
+				layer.tiles[key] = original.tiles[key].duplicate()
+			cost += _tile_bytes(layer.tiles)
+		frame.layers.append(layer)
+		if original.id == source.active_layer_id:
+			frame.active_layer_id = layer.id
+	var index := frames.find(source)
+	frames.insert(index + 1, frame)
+	active_frame_id = frame.id
+	_record_frames(before, cost)
+	return frame
+
+func delete_frame() -> bool:
+	if frames.size() == 1:
+		return false
+	var before := _frames_snapshot()
+	var index := frames.find(active_frame())
+	var cost := 512
+	for layer in layers:
+		cost += _tile_bytes(layer.tiles)
+	frames.remove_at(index)
+	active_frame_id = frames[mini(index, frames.size() - 1)].id
+	_record_frames(before, cost)
+	return true
+
+func move_frame(direction: int) -> void:
+	var index := frames.find(active_frame())
+	var destination := clampi(index + direction, 0, frames.size() - 1)
+	if destination != index:
+		var before := _frames_snapshot()
+		var frame: Resource = frames.pop_at(index)
+		frames.insert(destination, frame)
+		_record_frames(before)
+
+func set_duration(ticks: int) -> void:
+	ticks = clampi(ticks, 1, 600)
+	if active_frame().duration_ticks != ticks:
+		var before := _frames_snapshot()
+		active_frame().duration_ticks = ticks
+		_record_frames(before)
+
+func set_fps(value: int) -> void:
+	value = clampi(value, 1, 120)
+	if fps != value:
+		var before := _frames_snapshot()
+		fps = value
+		_record_frames(before)
+
+func set_loop(value: bool) -> void:
+	if loop != value:
+		var before := _frames_snapshot()
+		loop = value
+		_record_frames(before)
+
+func total_ticks() -> int:
+	var ticks := 0
+	for frame in frames:
+		ticks += frame.duration_ticks
+	return ticks
+
+func frame_at_tick(tick: float) -> Resource:
+	var boundary := 0
+	for frame in frames:
+		boundary += frame.duration_ticks
+		if tick < boundary:
+			return frame
+	return frames[-1]

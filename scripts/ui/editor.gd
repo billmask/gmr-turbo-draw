@@ -2,6 +2,10 @@ extends Control
 
 const DrawingDocument = preload("res://scripts/model/drawing_document.gd")
 const PenDiagnostics = preload("res://scripts/drawing/pen_diagnostics.gd")
+const LayerPanel = preload("res://scripts/ui/layer_panel.gd")
+const FileWorkflow = preload("res://scripts/ui/file_workflow.gd")
+const Timeline = preload("res://scripts/ui/timeline.gd")
+const Playback = preload("res://scripts/animation/playback.gd")
 const CanvasView = preload("res://scripts/ui/canvas_view.gd")
 var canvas: Control
 var document_info: Label
@@ -21,9 +25,14 @@ var color_button: ColorPickerButton
 var size_input: SpinBox
 var opacity_input: SpinBox
 var pressure_input: OptionButton
+var layer_panel: VBoxContainer
+var files: Node
+var timeline: VBoxContainer
+var playback: Node
 
 func _ready() -> void:
 	Input.use_accumulated_input = false
+	get_tree().auto_accept_quit = false
 	var app_theme := Theme.new()
 	app_theme.default_font_size = 15
 	theme = app_theme
@@ -45,21 +54,24 @@ func _ready() -> void:
 	var brand := label("TURBO DRAW", 22)
 	brand.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(brand)
-	header.add_child(label("ESTÚDIO 2D  /  M2", 13))
+	header.add_child(label("ESTÚDIO 2D  /  M4", 13))
 	var menus := HBoxContainer.new()
 	column.add_child(menus)
 	var file_menu := MenuButton.new()
 	file_menu.text = "Arquivo"
 	menus.add_child(file_menu)
 	var popup := file_menu.get_popup()
-	popup.add_item("Novo documento  ·  Ctrl+N", 0)
-	popup.add_item("Salvar  ·  M3", 1)
-	popup.set_item_disabled(1, true)
+	popup.add_item("Novo documento · Ctrl+N", 0)
+	popup.add_item("Salvar · Ctrl+S", 1)
+	popup.add_item("Abrir projeto · Ctrl+O", 3)
+	popup.add_item("Salvar como · Ctrl+Shift+S", 4)
+	popup.add_separator()
+	popup.add_item("Importar PNG como camada", 5)
+	popup.add_item("Exportar PNG do quadro", 6)
+	popup.add_item("Exportar sequência PNG", 7)
 	popup.add_separator()
 	popup.add_item("Sair", 2)
-	popup.id_pressed.connect(func(id: int):
-		if id == 0: show_new_document()
-		elif id == 2: get_tree().quit())
+	popup.id_pressed.connect(_file_menu)
 	menus.add_child(button("Novo documento", show_new_document))
 	menus.add_child(button("Ajustar · F", fit_canvas))
 	menus.add_child(button("100% · 1", reset_canvas))
@@ -109,7 +121,7 @@ func _ready() -> void:
 	tools.add_child(pressure_input)
 	tools.add_spacer(false)
 	tools.add_child(label("NAVEGAÇÃO", 13))
-	tools.add_child(label("Roda: zoom\nMeio: mover\nEspaço + arrastar\nF: ajustar\n1: tamanho real", 13))
+	tools.add_child(label("Roda: zoom\nMeio / Espaço: pan\nF: ajustar · 1: 100%", 13))
 	canvas = CanvasView.new()
 	canvas.name = "CanvasView"
 	canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -118,12 +130,20 @@ func _ready() -> void:
 	canvas.input_sample.connect(_pen_sample)
 	canvas.stroke_finished.connect(diagnostics.stroke_finished)
 	canvas.view_changed.connect(func(): zoom_info.text = "%d%%" % roundi(canvas.zoom * 100) if canvas.document != null else "—")
+	var sidebar := ScrollContainer.new()
+	sidebar.custom_minimum_size.x = 230
+	sidebar.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body.add_child(sidebar)
 	var panel := VBoxContainer.new()
-	panel.custom_minimum_size.x = 184
-	body.add_child(panel)
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sidebar.add_child(panel)
 	panel.add_child(label("DOCUMENTO", 13))
 	document_info = label("Nenhum documento", 14)
 	panel.add_child(document_info)
+	panel.add_child(HSeparator.new())
+	layer_panel = LayerPanel.new()
+	layer_panel.operation_requested.connect(_edit_action)
+	panel.add_child(layer_panel)
 	panel.add_child(HSeparator.new())
 	panel.add_child(label("HISTÓRICO", 13))
 	undo_button = button("Desfazer · Ctrl+Z", undo)
@@ -137,10 +157,25 @@ func _ready() -> void:
 	pen_info = label("Mova a caneta na tela\npara ver os valores.", 12)
 	panel.add_child(pen_info)
 	panel.add_child(HSeparator.new())
-	panel.add_child(label("CAMADAS · M3\n\nDisponível em breve", 13))
 	panel.add_spacer(false)
-	panel.add_child(label("ANIMAÇÃO · M4\n\nQuadros e timeline\nem breve", 13))
-	column.add_child(label("Desenho livre  •  Documento em memória: salvar na M3  •  Ctrl+N: novo", 13))
+	timeline = Timeline.new()
+	column.add_child(timeline)
+	playback = Playback.new()
+	add_child(playback)
+	timeline.operation_requested.connect(_edit_action)
+	timeline.play_requested.connect(toggle_preview)
+	timeline.onion_changed.connect(func(enabled: bool, opacity: float):
+		canvas.onion_enabled = enabled
+		canvas.onion_opacity = opacity
+		canvas.queue_redraw())
+	playback.frame_shown.connect(func(identifier: int):
+		canvas.show_frame(identifier)
+		timeline.show_preview(identifier))
+	playback.changed.connect(_preview_changed)
+	column.add_child(label("Ctrl+S: salvar projeto  •  Arquivo: abrir / importar / exportar  •  Ctrl+N: novo", 13))
+	files = FileWorkflow.new()
+	add_child(files)
+	files.setup(self)
 	_update_history()
 	if "--pen-test" in OS.get_cmdline_user_args():
 		call_deferred("_start_pen_test")
@@ -158,6 +193,9 @@ func button(text: String, action: Callable) -> Button:
 	return item
 
 func show_new_document() -> void:
+	files.request_action(_show_new_dialog)
+
+func _show_new_dialog() -> void:
 	if new_dialog == null:
 		_build_dialog()
 	error_label.text = ""
@@ -200,24 +238,28 @@ func create_document() -> void:
 		return
 	var document := DrawingDocument.new()
 	document.dimensions = Vector2i(width_input.text.to_int(), height_input.text.to_int())
-	if canvas.document != null:
-		canvas.document.history_changed.disconnect(_update_history)
-	canvas.set_document(document)
-	document.history_changed.connect(_update_history)
-	_update_history()
-	document_info.text = "Sem título\n%d × %d px\nFundo transparente" % [document.dimensions.x, document.dimensions.y]
+	install_document(document, "")
 	new_dialog.hide()
 	canvas.grab_focus()
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed or event.echo:
 		return
-	if new_dialog != null and new_dialog.visible:
+	if (new_dialog != null and new_dialog.visible) or files.file_dialog.visible or files.unsaved_dialog.visible or files.error_dialog.visible or files.sequence_dialog.visible or files.overwrite_sequence_dialog.visible:
 		return
 	var focus := get_viewport().gui_get_focus_owner()
 	if focus is LineEdit or focus is TextEdit:
 		return
-	if event.ctrl_pressed and event.keycode == KEY_Z:
+	if event.keycode == KEY_ENTER and not event.ctrl_pressed and not event.alt_pressed:
+		toggle_preview()
+	elif event.ctrl_pressed and event.keycode == KEY_S:
+		if event.shift_pressed:
+			files.choose("save")
+		else:
+			files.save()
+	elif event.ctrl_pressed and event.keycode == KEY_O:
+		files.choose("open")
+	elif event.ctrl_pressed and event.keycode == KEY_Z:
 		if event.shift_pressed:
 			redo()
 		else:
@@ -251,11 +293,15 @@ func select_tool(erasing: bool) -> void:
 	eraser_button.button_pressed = erasing
 
 func undo() -> void:
+	if playback.playing:
+		return
 	canvas.finish_stroke()
 	if canvas.document != null:
 		canvas.document.undo()
 
 func redo() -> void:
+	if playback.playing:
+		return
 	canvas.finish_stroke()
 	if canvas.document != null:
 		canvas.document.redo()
@@ -265,6 +311,7 @@ func _update_history() -> void:
 	undo_button.disabled = document == null or document.undo_stack.is_empty()
 	redo_button.disabled = document == null or document.redo_stack.is_empty()
 	history_info.text = "%d operações" % document.undo_stack.size() if document != null else "0 operações"
+	update_document_info()
 
 func _pen_sample(info: Dictionary) -> void:
 	diagnostics.record(info)
@@ -284,3 +331,78 @@ func _exit_tree() -> void:
 	if is_instance_valid(canvas):
 		canvas.finish_stroke()
 	diagnostics.save()
+
+func install_document(document: Resource, path: String) -> void:
+	stop_preview()
+	if canvas.document != null:
+		canvas.document.history_changed.disconnect(_update_history)
+	canvas.set_document(document)
+	files.document_path = path
+	document.history_changed.connect(_update_history)
+	layer_panel.bind(document)
+	timeline.bind(document)
+	playback.bind(document)
+	_update_history()
+	canvas.grab_focus()
+
+func update_document_info() -> void:
+	if canvas.document == null or files == null:
+		return
+	var document: Resource = canvas.document
+	var title: String = files.document_path.get_file() if not files.document_path.is_empty() else "Sem título"
+	var marker: String = " *" if document.is_modified() else ""
+	document_info.text = "%s%s\n%d × %d px" % [title.left(28), marker, document.dimensions.x, document.dimensions.y]
+	get_window().title = "%s%s — GMR Turbo Draw" % [title, marker]
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and files != null:
+		files.request_quit()
+
+func _file_menu(id: int) -> void:
+	match id:
+		0:
+			show_new_document()
+		1:
+			files.save()
+		2:
+			files.request_quit()
+		3:
+			files.choose("open")
+		4:
+			files.choose("save")
+		5:
+			files.choose("import")
+		6:
+			files.choose("export")
+		7:
+			files.choose_sequence()
+
+func _edit_action(action: Callable) -> void:
+	stop_preview()
+	canvas.finish_stroke()
+	action.call()
+
+func toggle_preview() -> void:
+	canvas.finish_stroke()
+	if playback.playing:
+		playback.stop()
+	else:
+		playback.start()
+
+func stop_preview() -> void:
+	if playback != null:
+		playback.stop()
+
+func _preview_changed() -> void:
+	canvas.editing_enabled = not playback.playing
+	timeline.playing = playback.playing
+	timeline.refresh()
+	layer_panel.editing_enabled = not playback.playing
+	layer_panel.refresh()
+	undo_button.disabled = playback.playing or canvas.document == null or canvas.document.undo_stack.is_empty()
+	redo_button.disabled = playback.playing or canvas.document == null or canvas.document.redo_stack.is_empty()
+	if playback.playing:
+		canvas.show_frame(playback.displayed_frame_id)
+		timeline.show_preview(playback.displayed_frame_id)
+	else:
+		canvas.show_frame(-1)

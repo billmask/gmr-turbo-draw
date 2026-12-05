@@ -1,0 +1,254 @@
+extends RefCounted
+
+const Document = preload("res://scripts/model/drawing_document.gd")
+const Layer = preload("res://scripts/model/drawing_layer.gd")
+const FORMAT := "gmr-turbo-draw"
+const VERSION := 2
+const MAX_ARCHIVE_BYTES := 256 * 1024 * 1024
+const MAX_MANIFEST_BYTES := 4 * 1024 * 1024
+const MAX_TILES := 16384
+const PNG_SIGNATURE := [137, 80, 78, 71, 13, 10, 26, 10]
+
+static func png_dimensions(bytes: PackedByteArray) -> Vector2i:
+	if bytes.size() < 24:
+		return Vector2i.ZERO
+	for i in range(8):
+		if bytes[i] != PNG_SIGNATURE[i]:
+			return Vector2i.ZERO
+	if bytes.slice(12, 16).get_string_from_ascii() != "IHDR":
+		return Vector2i.ZERO
+	var width := (int(bytes[16]) << 24) | (int(bytes[17]) << 16) | (int(bytes[18]) << 8) | int(bytes[19])
+	var height := (int(bytes[20]) << 24) | (int(bytes[21]) << 16) | (int(bytes[22]) << 8) | int(bytes[23])
+	if width < 1 or height < 1 or width > Document.MAX_DIMENSION or height > Document.MAX_DIMENSION:
+		return Vector2i.ZERO
+	return Vector2i(width, height)
+
+static func _integer(value: Variant) -> bool:
+	return (value is int or value is float) and is_finite(float(value)) and float(value) == floorf(float(value))
+
+static func _failure(message: String) -> Dictionary:
+	return {"error": message}
+
+# Bound decompression and decoded tile memory before ZIPReader reads any entry.
+# Standard ZIP only: no encryption, multidisk or ZIP64. Never extract paths.
+static func _zip_entries(path: String) -> Dictionary:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return _failure("Não foi possível ler o projeto.")
+	var length := file.get_length()
+	if length < 22 or length > MAX_ARCHIVE_BYTES:
+		return _failure("Arquivo inválido ou maior que 256 MiB.")
+	file.seek(maxi(0, length - 65557))
+	var tail := file.get_buffer(mini(length, 65557))
+	var end := -1
+	for position in range(tail.size() - 22, -1, -1):
+		if tail.decode_u32(position) == 0x06054b50 and position + 22 + tail.decode_u16(position + 20) == tail.size():
+			end = position
+			break
+	if end < 0 or tail.decode_u16(end + 4) != 0 or tail.decode_u16(end + 6) != 0:
+		return _failure("Arquivo .tdraw inválido.")
+	var count := tail.decode_u16(end + 10)
+	var size := tail.decode_u32(end + 12)
+	var offset := tail.decode_u32(end + 16)
+	if count < 1 or count > MAX_TILES + Document.MAX_FRAMES * (Document.MAX_LAYERS + 2) + 2 or tail.decode_u16(end + 8) != count or size > 8 * 1024 * 1024 or offset + size > length - tail.size() + end:
+		return _failure("Estrutura ou limites do projeto inválidos.")
+	file.seek(offset)
+	var central := file.get_buffer(size)
+	var position := 0
+	var entries: Dictionary = {}
+	var expanded := 0
+	for i in range(count):
+		if position + 46 > central.size() or central.decode_u32(position) != 0x02014b50:
+			return _failure("Índice ZIP inválido.")
+		var flags := central.decode_u16(position + 8)
+		var method := central.decode_u16(position + 10)
+		var compressed := central.decode_u32(position + 20)
+		var uncompressed := central.decode_u32(position + 24)
+		var name_length := central.decode_u16(position + 28)
+		var extra_length := central.decode_u16(position + 30)
+		var comment_length := central.decode_u16(position + 32)
+		var entry_end := position + 46 + name_length + extra_length + comment_length
+		if entry_end > central.size() or name_length == 0:
+			return _failure("Entrada ZIP truncada.")
+		var name := central.slice(position + 46, position + 46 + name_length).get_string_from_utf8()
+		var limit := MAX_MANIFEST_BYTES if name == "manifest.json" else 128 * 1024
+		if entries.has(name) or flags & 1 or method not in [0, 8] or uncompressed > limit or compressed > MAX_ARCHIVE_BYTES or central.decode_u32(position + 42) >= offset:
+			return _failure("Entrada ZIP duplicada ou não suportada.")
+		expanded += uncompressed
+		if expanded > MAX_ARCHIVE_BYTES:
+			return _failure("Projeto excede o limite de leitura.")
+		entries[name] = uncompressed
+		position = entry_end
+	if position != central.size() or not entries.has("manifest.json"):
+		return _failure("Manifesto ausente ou índice inválido.")
+	return {"entries": entries}
+
+static func read_project(path: String) -> Dictionary:
+	var checked := _zip_entries(path)
+	if checked.has("error"):
+		return checked
+	var reader := ZIPReader.new()
+	if reader.open(path) != OK:
+		return _failure("Não foi possível abrir o projeto.")
+	var result := _read_manifest(reader, checked.entries)
+	reader.close()
+	return result
+
+static func _read_manifest(reader: ZIPReader, entries: Dictionary) -> Dictionary:
+	var parser := JSON.new()
+	if parser.parse(reader.read_file("manifest.json").get_string_from_utf8()) != OK or not parser.data is Dictionary:
+		return _failure("Manifesto JSON inválido.")
+	var data: Dictionary = parser.data
+	if data.get("format") != FORMAT or not _integer(data.get("version")) or (data.version != 1 and data.version != VERSION):
+		return _failure("Formato ou versão de projeto não suportado.")
+	if not _integer(data.get("width")) or not _integer(data.get("height")) or data.width < 1 or data.height < 1 or data.width > Document.MAX_DIMENSION or data.height > Document.MAX_DIMENSION:
+		return _failure("Dimensões do projeto inválidas.")
+	var specifications: Array
+	var active := 1
+	var fps := 12
+	var loop := true
+	if data.version == 1:
+		specifications = [{"id": 1, "duration_ticks": 1, "active_layer_id": data.get("active_layer_id"), "layers": data.get("layers")}]
+	else:
+		if not data.get("frames") is Array or data.frames.is_empty() or data.frames.size() > Document.MAX_FRAMES:
+			return _failure("Quantidade de quadros inválida.")
+		if not _integer(data.get("fps")) or data.fps < 1 or data.fps > 120 or not data.get("loop") is bool or not _integer(data.get("active_frame_id")) or data.active_frame_id < 1 or data.active_frame_id > 2147483647:
+			return _failure("FPS, loop ou quadro ativo inválido.")
+		specifications = data.frames
+		fps = int(data.fps)
+		loop = data.loop
+		active = int(data.active_frame_id)
+	var document := Document.new()
+	document.dimensions = Vector2i(int(data.width), int(data.height))
+	document.frames.clear()
+	document.fps = fps
+	document.loop = loop
+	var expected: Dictionary = {"manifest.json": true}
+	var frame_ids: Dictionary = {}
+	var layer_ids: Dictionary = {}
+	var totals := {"tiles": 0}
+	for spec in specifications:
+		if not spec is Dictionary or not _integer(spec.get("id")) or spec.id < 1 or spec.id > 2147483647 or frame_ids.has(int(spec.id)):
+			return _failure("Identificador de quadro inválido.")
+		if not _integer(spec.get("duration_ticks")) or spec.duration_ticks < 1 or spec.duration_ticks > 600:
+			return _failure("Duração do quadro inválida (1 a 600 exposições).")
+		var frame := Document.Frame.new(int(spec.id))
+		frame.duration_ticks = int(spec.duration_ticks)
+		var prefix := "" if data.version == 1 else "frames/%d/" % frame.id
+		var error := _read_layers(spec, frame, document, reader, entries, expected, layer_ids, totals, prefix)
+		if not error.is_empty():
+			return _failure(error)
+		frame_ids[frame.id] = true
+		document.next_frame_id = maxi(document.next_frame_id, frame.id + 1)
+		document.frames.append(frame)
+	if entries.size() != expected.size() or not frame_ids.has(active):
+		return _failure("Quadro ativo ou conteúdo extra do arquivo inválido.")
+	document.active_frame_id = active
+	return {"document": document}
+
+static func _read_layers(frame_spec: Dictionary, frame: Resource, document: Resource, reader: ZIPReader, entries: Dictionary, expected: Dictionary, ids: Dictionary, totals: Dictionary, prefix: String) -> String:
+	if not frame_spec.get("layers") is Array or frame_spec.layers.is_empty() or frame_spec.layers.size() > Document.MAX_LAYERS:
+		return "Quantidade de camadas inválida."
+	var local_ids: Dictionary = {}
+	for spec in frame_spec.layers:
+		if not spec is Dictionary or not _integer(spec.get("id")) or spec.id < 1 or spec.id > 2147483647 or ids.has(int(spec.id)):
+			return "Identificador de camada inválido."
+		if not spec.get("name") is String or spec.name.strip_edges().is_empty() or spec.name.length() > 128 or not spec.get("visible") is bool:
+			return "Nome ou visibilidade de camada inválidos."
+		if not (spec.get("opacity") is float or spec.get("opacity") is int) or not is_finite(spec.opacity) or spec.opacity < 0 or spec.opacity > 1 or not spec.get("tiles") is Array:
+			return "Opacidade ou blocos de camada inválidos."
+		var layer := Layer.new(int(spec.id), spec.name)
+		layer.visible = spec.visible
+		layer.opacity = float(spec.opacity)
+		ids[layer.id] = true
+		local_ids[layer.id] = true
+		document.next_layer_id = maxi(document.next_layer_id, layer.id + 1)
+		for tile in spec.tiles:
+			totals.tiles += 1
+			if totals.tiles > MAX_TILES or not tile is Dictionary or not _integer(tile.get("x")) or not _integer(tile.get("y")):
+				return "Blocos inválidos ou acima do limite de 16384."
+			if tile.x < 0 or tile.y < 0 or tile.x >= ceili(float(document.dimensions.x) / Document.TILE_SIZE) or tile.y >= ceili(float(document.dimensions.y) / Document.TILE_SIZE):
+				return "Bloco fora das dimensões do documento."
+			var key := Vector2i(int(tile.x), int(tile.y))
+			var name := prefix + "layers/%d/%d_%d.png" % [layer.id, key.x, key.y]
+			if tile.get("file") != name or not entries.has(name) or expected.has(name):
+				return "Caminho de bloco ausente, duplicado ou inválido."
+			expected[name] = true
+			var directories := ["layers/", "layers/%d/" % layer.id] if prefix.is_empty() else ["frames/", prefix, prefix + "layers/", prefix + "layers/%d/" % layer.id]
+			for directory in directories:
+				if entries.has(directory):
+					expected[directory] = true
+			var bytes := reader.read_file(name)
+			if bytes.size() != entries[name] or png_dimensions(bytes) != Vector2i(Document.TILE_SIZE, Document.TILE_SIZE):
+				return "PNG de bloco inválido."
+			var image := Image.new()
+			if image.load_png_from_buffer(bytes) != OK:
+				return "Falha ao decodificar um bloco PNG."
+			image.convert(Image.FORMAT_RGBA8)
+			for y in range(Document.TILE_SIZE):
+				for x in range(Document.TILE_SIZE):
+					if not document.contains_pixel(key * Document.TILE_SIZE + Vector2i(x, y)) and image.get_pixel(x, y).a != 0:
+						return "Bloco contém pixels fora da página."
+			if not image.is_invisible():
+				layer.tiles[key] = image
+		frame.layers.append(layer)
+	if not _integer(frame_spec.get("active_layer_id")) or frame_spec.active_layer_id < 1 or frame_spec.active_layer_id > 2147483647 or not local_ids.has(int(frame_spec.active_layer_id)):
+		return "Camada ativa inválida."
+	frame.active_layer_id = int(frame_spec.active_layer_id)
+	return ""
+
+static func temporary_path(path: String) -> String:
+	return path + ".tmp-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+
+static func _put(writer: ZIPPacker, path: String, bytes: PackedByteArray) -> Error:
+	var error := writer.start_file(path)
+	if error != OK:
+		return error
+	error = writer.write_file(bytes)
+	var closing := writer.close_file()
+	return error if error != OK else closing
+
+static func save_project(document: Resource, path: String) -> String:
+	if path.is_empty():
+		return "Escolha um caminho para salvar."
+	var data := {"format": FORMAT, "version": VERSION, "width": document.dimensions.x, "height": document.dimensions.y,
+		"active_frame_id": document.active_frame_id, "fps": document.fps, "loop": document.loop, "frames": []}
+	var count := 0
+	for frame in document.frames:
+		var frame_spec := {"id": frame.id, "duration_ticks": frame.duration_ticks, "active_layer_id": frame.active_layer_id, "layers": []}
+		for layer in frame.layers:
+			var spec := {"id": layer.id, "name": layer.name, "visible": layer.visible, "opacity": layer.opacity, "tiles": []}
+			for key in layer.tiles:
+				count += 1
+				spec.tiles.append({"x": key.x, "y": key.y, "file": "frames/%d/layers/%d/%d_%d.png" % [frame.id, layer.id, key.x, key.y]})
+			frame_spec.layers.append(spec)
+		data.frames.append(frame_spec)
+	if count > MAX_TILES:
+		return "Projeto excede 16384 blocos; o documento atual foi preservado."
+	var temp := temporary_path(path)
+	var writer := ZIPPacker.new()
+	if writer.open(temp) != OK:
+		return "Não foi possível gravar nesse local. Verifique a pasta e as permissões."
+	var error := _put(writer, "manifest.json", JSON.stringify(data).to_utf8_buffer())
+	for frame in document.frames:
+		for layer in frame.layers:
+			if error != OK:
+				break
+			for key in layer.tiles:
+				error = _put(writer, "frames/%d/layers/%d/%d_%d.png" % [frame.id, layer.id, key.x, key.y], layer.tiles[key].save_png_to_buffer())
+				if error != OK:
+					break
+	var closing := writer.close()
+	if error == OK:
+		error = closing
+	if error == OK:
+		var verified := read_project(temp)
+		if verified.has("error"):
+			DirAccess.remove_absolute(temp)
+			return "Falha ao conferir o projeto gravado: " + verified.error
+	if error == OK:
+		error = DirAccess.rename_absolute(temp, path)
+	if error != OK:
+		DirAccess.remove_absolute(temp)
+		return "Falha ao salvar o projeto. O arquivo anterior e o documento foram preservados."
+	return ""

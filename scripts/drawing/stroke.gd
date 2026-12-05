@@ -2,6 +2,8 @@ extends RefCounted
 
 const Document = preload("res://scripts/model/drawing_document.gd")
 var document: Resource
+var layer: Resource
+var frame_id: int
 var color: Color
 var diameter: float
 var opacity: float
@@ -15,6 +17,8 @@ var modified: Dictionary = {}
 
 func _init(target: Resource, point: Vector2, brush_color: Color, brush_size: float, brush_opacity: float, erasing: bool, mode: int) -> void:
 	document = target
+	layer = target.active_layer()
+	frame_id = target.active_frame_id
 	previous = point
 	color = brush_color
 	diameter = clampf(brush_size, 1, 128)
@@ -23,6 +27,8 @@ func _init(target: Resource, point: Vector2, brush_color: Color, brush_size: flo
 	pressure_mode = mode
 
 func add_point(point: Vector2, pressure: float, first := false) -> void:
+	if not layer.visible:
+		return
 	modified.clear()
 	var effective := clampf(pressure, 0.01, 1.0)
 	if first:
@@ -81,10 +87,10 @@ func _stamp(center: Vector2, pressure: float) -> void:
 			var key := Vector2i(x / Document.TILE_SIZE, y / Document.TILE_SIZE)
 			var local := Vector2i(x % Document.TILE_SIZE, y % Document.TILE_SIZE)
 			if not coverage.has(key):
-				before[key] = document.tiles[key].duplicate() if document.tiles.has(key) else null
+				before[key] = layer.tiles[key].duplicate() if layer.tiles.has(key) else null
 				coverage[key] = Image.create(Document.TILE_SIZE, Document.TILE_SIZE, false, Image.FORMAT_RF)
-				if not document.tiles.has(key):
-					document.tiles[key] = Image.create(Document.TILE_SIZE, Document.TILE_SIZE, false, Image.FORMAT_RGBA8)
+				if not layer.tiles.has(key):
+					layer.tiles[key] = Image.create(Document.TILE_SIZE, Document.TILE_SIZE, false, Image.FORMAT_RGBA8)
 			var mask: Image = coverage[key]
 			if alpha <= mask.get_pixelv(local).r:
 				continue
@@ -97,21 +103,21 @@ func _stamp(center: Vector2, pressure: float) -> void:
 					result = Color.TRANSPARENT
 			else:
 				result = base.blend(Color(color.r, color.g, color.b, alpha))
-			document.tiles[key].set_pixelv(local, result)
+			layer.tiles[key].set_pixelv(local, result)
 			modified[key] = true
 
 func finish() -> void:
 	var changed_before: Dictionary = {}
 	var after: Dictionary = {}
 	for key in before:
-		var image: Image = document.tiles[key]
+		var image: Image = layer.tiles[key]
 		if image.is_invisible():
-			document.tiles.erase(key)
+			layer.tiles.erase(key)
 			if before[key] == null:
 				continue
 		elif before[key] != null and image.get_data() == before[key].get_data():
 			continue
 		changed_before[key] = before[key]
-		after[key] = document.tiles[key].duplicate() if document.tiles.has(key) else null
-	document.record_stroke(changed_before, after)
+		after[key] = layer.tiles[key].duplicate() if layer.tiles.has(key) else null
+	document.record_stroke(changed_before, after, layer.id, frame_id)
 	document.pixels_changed.emit(before.keys())

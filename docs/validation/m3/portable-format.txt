@@ -1,0 +1,4 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+PASS independent Python zipfile: CRC, manifest, layer order, PNG block dimensions
+PASS independent Pillow: dimensions, known RGBA pixels and transparency; red 50% alpha quantized to (255, 0, 0, 127)

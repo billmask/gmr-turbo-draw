@@ -37,7 +37,7 @@ func gesture(from: Vector2, to: Vector2, pressure := 0.0, inverted := false) -> 
 
 func run() -> void:
 	Input.use_accumulated_input = false
-	root.size = Vector2i(1280, 800)
+	await resize_window(Vector2i(1280, 800))
 	var document := fresh()
 	check(document.tiles.is_empty(), "Documento novo não aloca imagem inteira")
 	paint(document, Vector2(10, 20), Vector2(230, 20), Color.RED, 10, 0.5)
@@ -130,7 +130,7 @@ func run() -> void:
 	check(pressure_doc.get_pixel(Vector2i(150, 37)).a > 0.99, "Pressão desligada usa tamanho completo")
 
 	app = load("res://scenes/main.tscn").instantiate()
-	root.add_child(app)
+	stage.add_child(app)
 	await process_frame
 	await process_frame
 	check(not app.diagnostics.enabled, "Sessão comum não grava telemetria")
@@ -220,14 +220,17 @@ func run() -> void:
 	mouse_event(point_on_canvas(Vector2(330, 230)), MOUSE_BUTTON_LEFT, false)
 	mouse_event(point_on_canvas(Vector2(330, 230)), MOUSE_BUTTON_RIGHT, false)
 	check(active.get_pixel(Vector2i(315, 230)).a == 0, "Botão lateral mapeado para direito permite apagar temporariamente")
-	motion(Vector2(350, 300), 0.5, Vector2(0.2, -0.4), false, false)
+	mouse_event(point_on_canvas(Vector2(350, 300)), MOUSE_BUTTON_LEFT)
+	motion(Vector2(350, 300), 0.5, Vector2(0.2, -0.4))
+	mouse_event(point_on_canvas(Vector2(350, 300)), MOUSE_BUTTON_LEFT, false)
+	await process_frame
 	check("0.20, -0.40" in app.pen_info.text, "Diagnóstico apresenta inclinação fornecida pelo sistema")
 	app.color_button.color = Color("3187bf")
 	app.color_button.color_changed.emit(Color("3187bf"))
 	gesture(Vector2(30, 300), Vector2(300, 300))
 	await process_frame
 	await capture("m2-drawing.png")
-	root.size = Vector2i(960, 640)
+	await resize_window(Vector2i(960, 640))
 	await process_frame
 	await process_frame
 	check(canvas.size.x >= 480 and canvas.size.y >= 400, "Interface M2 cabe em 960×640")

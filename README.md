@@ -6,7 +6,7 @@ A referência Wacom representa a experiência de entrada com caneta e pressão e
 
 ## Estado atual
 
-Base Godot da M1 e desenho da M2 implementados: interface, documento, navegação, pincel, borracha, pressão e histórico. O Backlog.md registra tarefas, critérios de aceite, dependências e evidências. Não há prazo ou plataforma final de distribuição definidos.
+M1, M2 e M3 implementadas: interface Godot, desenho com pressão e histórico, camadas, projetos editáveis e intercâmbio PNG. O Backlog.md registra tarefas, critérios de aceite, dependências e evidências. Não há prazo ou plataforma final de distribuição definidos.
 
 ## Milestones
 
@@ -18,7 +18,7 @@ Base Godot da M1 e desenho da M2 implementados: interface, documento, navegaçã
 | M4 — Animação 2D | Timeline, quadros, onion skin, reprodução e sequência PNG | DRAW-13 a DRAW-15 |
 | M5 — Distribuição e usabilidade | Medições de desempenho e pacote desktop validado | DRAW-16 a DRAW-17 |
 
-As milestones posteriores à M1 são uma decomposição inicial do objetivo e podem ser refinadas antes da execução. Animação significa inicialmente quadro a quadro; rigging, áudio e exportação de vídeo não estão incluídos neste planejamento.
+As milestones M4 e M5 permanecem planejadas e podem ser refinadas antes da execução. Animação significa inicialmente quadro a quadro; rigging, áudio e exportação de vídeo não estão incluídos neste planejamento.
 
 ## Primeira milestone: projeto básico da aplicação
 
@@ -72,7 +72,7 @@ Estrutura: `scenes/` contém a cena de entrada; `scripts/ui/` contém a interfac
 
 ### Usar a base do editor
 
-Janela inicial de 1280 × 800, com mínimo de **960 × 640**. Abra **Novo documento** ou use **Ctrl+N**, informe largura e altura inteiras de **1 a 8192 pixels** e confirme com **Criar documento**. Tab move o foco entre campos e botões; Enter no campo de altura cria o documento; Esc cancela. Valores inválidos mantêm o diálogo aberto e mostram uma mensagem. Criar outra página substitui o documento atual e descarta seu desenho em memória.
+Janela inicial de 1280 × 800, com mínimo de **960 × 640**. Abra **Novo documento** ou use **Ctrl+N**, informe largura e altura inteiras de **1 a 8192 pixels** e confirme com **Criar documento**. Tab move o foco entre campos e botões; Enter no campo de altura cria o documento; Esc cancela. Valores inválidos mantêm o diálogo aberto e mostram uma mensagem. Se o documento estiver alterado, criar outra página solicita Salvar, Descartar ou Cancelar antes da substituição.
 
 O quadriculado representa a transparência e o fundo escuro representa o espaço externo à página. Os controles disponíveis são:
 
@@ -85,9 +85,9 @@ O quadriculado representa a transparência e o fundo escuro representa o espaço
 | 1 ou botão 100% | Um pixel do documento por pixel da visualização |
 | Arquivo → Sair | Encerrar a aplicação |
 
-Os atalhos de navegação não atuam durante o diálogo. Navegação não altera o documento. Pincel, borracha e cores estão descritos na seção M2; salvamento e camadas chegam na M3 e animação na M4.
+Os atalhos de navegação não atuam durante o diálogo. Navegação não altera o documento. Pincel, borracha e cores estão descritos na seção M2; camadas e arquivos estão descritos na seção M3 e animação permanece planejada na M4.
 
-### Verificar a M1
+### Verificar a aplicação
 
 ```sh
 ./bin/test.sh
@@ -113,7 +113,7 @@ Crie um documento e use o botão esquerdo ou encoste a ponta da caneta sobre a p
 
 O indicador de pressão mostra o valor recebido pelo Godot, antes do fallback do mouse. Soltar o botão ou perder o foco encerra o traço. Os atalhos de ferramenta e histórico não alteram o documento enquanto campos de texto estão sendo editados. Os controles de navegação da M1 continuam disponíveis.
 
-**Os desenhos ainda existem somente na memória da sessão.** Salvar, reabrir e exportar pertencem à M3. Criar outro documento ou encerrar a aplicação descarta o conteúdo atual.
+**Salve em `.tdraw` para continuar editando depois.** PNG exporta a composição visível e não preserva a estrutura de camadas. Antes de substituir ou fechar um documento alterado, a aplicação pede uma decisão.
 
 ### Diagnosticar uma caneta real
 
@@ -127,4 +127,57 @@ Faça traços fracos e fortes nos três modos de pressão, teste mouse, borracha
 
 A CTL-4100 conectada nesta validação anuncia pressão e dois botões laterais no driver Linux, sem eixos de inclinação nem ferramenta de borracha invertida. A validação física e as limitações estão registradas em [M2](docs/validation/M2.md). Os testes sintéticos são registrados separadamente.
 
-`./bin/test.sh` executa as suítes da M1 e da M2; `./bin/test.sh --visual` também renderiza as cenas e gera capturas. A suíte M2 verifica pixels, interpolação, alfa, recorte, histórico, pressão simulada e integração com os controles. Os testes de regressão geram imagens com prefixo `regression-`, preservando as evidências originais da M1.
+`./bin/test.sh` executa as suítes da M1, M2, M3 e M4; `./bin/test.sh --visual` também renderiza as cenas e gera capturas. A suíte M2 verifica pixels, interpolação, alfa, recorte, histórico, pressão simulada e integração com os controles. Os testes de regressão geram imagens com prefixo `regression-`, preservando as evidências originais da M1.
+
+
+## Camadas e arquivos (M3)
+
+Abra o editor com `./bin/draw.sh`. O painel **Camadas** fica à direita e apresenta primeiro a camada superior. Em janelas pequenas, role esse painel para acessar o histórico e os demais controles.
+
+- **+** cria uma camada transparente acima das existentes; **−** exclui a camada ativa. A última camada não pode ser excluída, inclusive quando contém desenho.
+- Clique na lista para selecionar a camada que receberá pincel e borracha. A ferramenta modifica somente essa camada.
+- Edite o nome e pressione Enter ou saia do campo para confirmar. Nomes têm de 1 a 128 caracteres.
+- **↑ / ↓** alteram a ordem de composição. **Camada visível** mostra ou oculta sem apagar os pixels. Uma camada oculta não recebe traços; o painel avisa quando ela está selecionada.
+- **Opacidade %** controla a participação da camada na composição. Isso não altera a opacidade dos pixels gravados pelo pincel. Opacidade zero torna a camada invisível na composição, mas ela permanece editável se estiver marcada como visível.
+- Criação, nome, ordem, visibilidade, opacidade, exclusão e importação participam do histórico junto com os traços. Selecionar outra camada e navegar não marcam o documento como alterado.
+
+### Projetos editáveis
+
+| Comando | Ação |
+| --- | --- |
+| Ctrl+S / Arquivo → Salvar | Salvar no arquivo atual; pede caminho na primeira vez |
+| Ctrl+Shift+S / Arquivo → Salvar como | Escolher outro arquivo `.tdraw` |
+| Ctrl+O / Arquivo → Abrir projeto | Abrir um projeto `.tdraw` |
+| Ctrl+N / Novo documento | Criar outra página |
+| Arquivo → Sair / fechar janela | Encerrar após decidir sobre alterações |
+
+Um **asterisco** no título e no painel indica alterações. Novo, Abrir e Sair oferecem **Salvar / Descartar / Cancelar** quando necessário. Cancelar o seletor ou falhar ao salvar mantém o desenho atual e impede a substituição pendente. Um arquivo de projeto inválido exibe erro antes de trocar o documento.
+
+O projeto preserva dimensões, camadas na ordem correta, nomes, visibilidade, opacidade, seleção ativa e pixels. O histórico de desfazer e os controles de navegação pertencem à sessão e não são gravados. Desfazer até o estado que foi salvo remove o asterisco; refazer uma edição posterior volta a marcá-lo.
+
+A gravação usa um arquivo temporário na mesma pasta, confere o resultado e só então substitui o destino. Erros mantêm o arquivo anterior. O formato tem versão explícita e está descrito em [formato `.tdraw`](docs/project-format.md).
+
+### Imagens PNG
+
+**Arquivo → Importar PNG como camada** adiciona uma nova camada ativa, com o nome do arquivo. A imagem é posicionada no canto superior esquerdo, sem redimensionar a página: excessos à direita e embaixo são recortados, e áreas menores deixam o restante transparente. A importação inteira pode ser desfeita/refeita.
+
+**Arquivo → Exportar PNG** grava somente a composição das camadas visíveis, nas dimensões exatas do documento e com transparência. A opacidade das camadas é aplicada. O seletor pede confirmação se o destino já existe; cancelar preserva o arquivo. Exportar não substitui o projeto editável nem limpa a indicação de alterações.
+
+Projetos aceitam até 128 camadas e 16384 blocos de 64 × 64 pixels no total, com dimensões de 1 a 8192 pixels e arquivos de até 256 MiB. Esses limites de leitura/gravação não são garantia de desempenho para imagens grandes. Importação PNG aceita até 8192 pixels por dimensão e 256 MiB por arquivo. Consulte os [resultados da M3](docs/validation/M3.md).
+
+
+## Animação quadro a quadro (M4)
+
+A timeline inferior mostra os quadros na ordem de reprodução. Clique no quadro ou use o seletor para editar suas camadas. **+** insere um quadro vazio após o atual; **Duplicar** copia pixels e camadas independentemente. **← / →** reordenam, e **−** exclui, preservando sempre um quadro. Criação, duplicação, ordem, exclusão e duração participam do histórico. A seleção isolada não marca alterações.
+
+**FPS** define exposições por segundo (1–120). **Duração** define quantas exposições o quadro ocupa (1–600): em 12 FPS, duração 3 corresponde a 0,25 s. **Loop** repete a animação. **▶ / ■**, ou Enter fora dos campos e diálogos, iniciam/param a prévia a partir do quadro selecionado. Sem loop, a reprodução termina no final. Parar retorna à seleção de edição anterior. Selecionar outro quadro também encerra a prévia; ferramentas, camadas e histórico ficam bloqueados durante a reprodução.
+
+**Onion** mostra o quadro anterior em vermelho e o próximo em azul, com opacidade ajustável. Nas extremidades há somente o vizinho existente; não há retorno circular. A prévia esconde essas referências. Elas não alteram pixels e não aparecem em PNGs ou sequências exportadas.
+
+Salvar grava todos os quadros, suas camadas, ordem, durações, FPS e loop em `.tdraw` v2. Projetos v1 abrem como um único quadro e passam a v2 ao salvar. São permitidos até 240 quadros, com 128 camadas por quadro e os limites totais de pixels/arquivo descritos no [formato](docs/project-format.md).
+
+### Exportar sequência
+
+Em **Arquivo → Exportar sequência PNG**, escolha uma pasta pai e um nome para a subpasta da animação. Ela recebe `frame_0001.png`, `frame_0002.png` etc., nas dimensões do documento, mais `sequence.json` com FPS, loop, ordem e durações. Cada arquivo representa um quadro lógico; durações maiores não duplicam PNGs. Ao reconstruir, mostre cada PNG por `duration_ticks / fps` segundos.
+
+A substituição exige confirmação e aceita somente uma pasta de sequência reconhecida, sem arquivos estranhos. A exportação prepara uma pasta temporária antes de substituir o destino e informa falhas, preservando a sequência anterior. Exportar não limpa alterações nem substitui o projeto editável. Consulte [a validação M4](docs/validation/M4.md).

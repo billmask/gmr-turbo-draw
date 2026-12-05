@@ -1,0 +1,145 @@
+extends VBoxContainer
+
+signal operation_requested(action: Callable)
+var document: Resource
+var listing: ItemList
+var name_input: LineEdit
+var visible_input: CheckBox
+var opacity_input: SpinBox
+var add_button: Button
+var delete_button: Button
+var up_button: Button
+var down_button: Button
+var hint: Label
+var updating := false
+var editing_enabled := true
+
+func _ready() -> void:
+	add_theme_constant_override("separation", 5)
+	var title := Label.new()
+	title.text = "CAMADAS · topo primeiro"
+	title.add_theme_font_size_override("font_size", 13)
+	add_child(title)
+	listing = ItemList.new()
+	listing.custom_minimum_size.y = 112
+	listing.item_selected.connect(_selected)
+	add_child(listing)
+	var row := HBoxContainer.new()
+	add_child(row)
+	add_button = _button("+", func(): _operate(func(): document.add_layer()))
+	add_button.tooltip_text = "Criar camada"
+	delete_button = _button("−", func(): _operate(func(): document.delete_layer()))
+	delete_button.tooltip_text = "Excluir camada ativa"
+	up_button = _button("↑", func(): _operate(func(): document.move_layer(1)))
+	up_button.tooltip_text = "Mover para cima"
+	down_button = _button("↓", func(): _operate(func(): document.move_layer(-1)))
+	down_button.tooltip_text = "Mover para baixo"
+	for control in [add_button, delete_button, up_button, down_button]:
+		control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(control)
+	name_input = LineEdit.new()
+	name_input.placeholder_text = "Nome da camada · Enter"
+	name_input.max_length = 128
+	name_input.text_submitted.connect(_rename)
+	name_input.focus_exited.connect(func():
+		if not updating and document != null:
+			_rename(name_input.text))
+	add_child(name_input)
+	visible_input = CheckBox.new()
+	visible_input.text = "Camada visível"
+	visible_input.toggled.connect(func(value: bool):
+		if not updating:
+			_operate(func(): document.set_layer_visible(value)))
+	add_child(visible_input)
+	var opacity_row := HBoxContainer.new()
+	add_child(opacity_row)
+	var caption := Label.new()
+	caption.text = "Opacidade %"
+	caption.add_theme_font_size_override("font_size", 13)
+	caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	opacity_row.add_child(caption)
+	opacity_input = SpinBox.new()
+	opacity_input.step = 0.1
+	opacity_input.min_value = 0
+	opacity_input.max_value = 100
+	opacity_input.value_changed.connect(func(value: float):
+		if not updating:
+			_operate(func(): document.set_layer_opacity(value / 100.0)))
+	opacity_row.add_child(opacity_input)
+	hint = Label.new()
+	hint.add_theme_font_size_override("font_size", 12)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(hint)
+	refresh()
+
+func _button(text: String, action: Callable) -> Button:
+	var control := Button.new()
+	control.text = text
+	control.pressed.connect(action)
+	return control
+
+func bind(value: Resource) -> void:
+	if document != null:
+		document.layers_changed.disconnect(refresh)
+	document = value
+	if document != null:
+		document.layers_changed.connect(refresh)
+	refresh()
+
+func _operate(action: Callable) -> void:
+	if document != null and editing_enabled:
+		operation_requested.emit(action)
+
+func _selected(index: int) -> void:
+	if not updating:
+		var identifier: int = listing.get_item_metadata(index)
+		_operate(func(): document.select_layer(identifier))
+
+func _rename(text: String) -> void:
+	if document != null and not updating:
+		_operate(func():
+			if not document.rename_layer(text):
+				hint.text = "Use um nome de 1 a 128 caracteres.")
+
+func refresh() -> void:
+	if not is_node_ready():
+		return
+	updating = true
+	listing.clear()
+	for control in [name_input, visible_input, opacity_input]:
+		if control is LineEdit:
+			control.editable = document != null
+		elif control is SpinBox:
+			control.editable = document != null
+		else:
+			control.disabled = document == null
+	add_button.disabled = document == null or document.layers.size() >= 128
+	delete_button.disabled = document == null or document.layers.size() == 1
+	up_button.disabled = true
+	down_button.disabled = true
+	if document != null:
+		for i in range(document.layers.size() - 1, -1, -1):
+			var layer: Resource = document.layers[i]
+			var index := listing.add_item(("● " if layer.visible else "○ ") + layer.name)
+			listing.set_item_metadata(index, layer.id)
+			if layer.id == document.active_layer_id:
+				listing.select(index)
+		var layer: Resource = document.active_layer()
+		name_input.text = layer.name
+		visible_input.button_pressed = layer.visible
+		opacity_input.value = layer.opacity * 100
+		var position: int = document.layers.find(layer)
+		up_button.disabled = position == document.layers.size() - 1
+		down_button.disabled = position == 0
+		hint.text = "Camada oculta: desenho bloqueado." if not layer.visible else ""
+	else:
+		name_input.text = ""
+		hint.text = "Crie ou abra um documento."
+	if not editing_enabled:
+		for control in [add_button, delete_button, up_button, down_button, visible_input]:
+			control.disabled = true
+		name_input.editable = false
+		opacity_input.editable = false
+		for index in range(listing.item_count):
+			listing.set_item_disabled(index, true)
+	updating = false

@@ -5,6 +5,11 @@ signal input_sample(info: Dictionary)
 signal stroke_finished
 const Stroke = preload("res://scripts/drawing/stroke.gd")
 const Document = preload("res://scripts/model/drawing_document.gd")
+var editing_enabled := true
+var preview_frame_id := -1
+var onion_enabled := false
+var onion_opacity := 0.25
+var onion_textures: Dictionary = {}
 var brush_color := Color("293b69")
 var brush_size := 20.0
 var brush_opacity := 1.0
@@ -35,12 +40,19 @@ func set_document(value: Resource) -> void:
 	finish_stroke()
 	if document != null:
 		document.pixels_changed.disconnect(_pixels_changed)
+		document.layers_changed.disconnect(_layers_changed)
+		document.frames_changed.disconnect(_layers_changed)
+		document.animation_changed.disconnect(_animation_changed)
 	document = value
 	textures.clear()
+	onion_textures.clear()
 	dirty_tiles.clear()
 	if document != null:
 		document.pixels_changed.connect(_pixels_changed)
-		_pixels_changed(document.tiles.keys())
+		document.layers_changed.connect(_layers_changed)
+		document.frames_changed.connect(_layers_changed)
+		document.animation_changed.connect(_animation_changed)
+		_pixels_changed(document.composite_keys(preview_frame_id))
 	fit_document()
 
 func fit_document() -> void:
@@ -89,6 +101,22 @@ func _on_resized() -> void:
 	else:
 		refresh()
 
+func _layers_changed() -> void:
+	if document == null:
+		return
+	textures.clear()
+	onion_textures.clear()
+	dirty_tiles.clear()
+	_pixels_changed(document.composite_keys(preview_frame_id))
+
+func _animation_changed() -> void:
+	onion_textures.clear()
+	queue_redraw()
+
+func show_frame(identifier: int) -> void:
+	preview_frame_id = identifier
+	_layers_changed()
+
 func _pixels_changed(keys: Array) -> void:
 	for key in keys:
 		dirty_tiles[key] = true
@@ -125,9 +153,9 @@ func _gui_input(event: InputEvent) -> void:
 			finish_stroke()
 			panning = event.pressed
 			accept_event()
-		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and document != null:
+		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and document != null and editing_enabled:
 			var point: Vector2 = (event.position - offset) / zoom
-			if Rect2(Vector2.ZERO, Vector2(document.dimensions)).has_point(point):
+			if document.active_layer().visible and Rect2(Vector2.ZERO, Vector2(document.dimensions)).has_point(point):
 				stroke = Stroke.new(document, point, brush_color, brush_size, brush_opacity,
 					eraser or pen_inverted or side_button, pressure_mode)
 				stroke_has_samples = false
@@ -193,16 +221,40 @@ func _draw() -> void:
 			var square := Rect2(offset + Vector2(x, y) * tile, Vector2.ONE * tile).intersection(page)
 			var color := Color("d6d8de") if (x + y) % 2 == 0 else Color("b8bdc8")
 			draw_rect(square, color)
+	if onion_enabled and editing_enabled:
+		_draw_onion(visible)
 	for key in dirty_tiles:
-		if not document.tiles.has(key):
+		var composite: Image = document.composite_tile(key, preview_frame_id)
+		if composite == null:
 			textures.erase(key)
 		elif textures.has(key):
-			textures[key].update(document.tiles[key])
+			textures[key].update(composite)
 		else:
-			textures[key] = ImageTexture.create_from_image(document.tiles[key])
+			textures[key] = ImageTexture.create_from_image(composite)
 	dirty_tiles.clear()
 	for key in textures:
 		var tile_rect := Rect2(offset + Vector2(key * Document.TILE_SIZE) * zoom, Vector2.ONE * Document.TILE_SIZE * zoom)
 		if tile_rect.intersects(visible):
 			draw_texture_rect(textures[key], tile_rect, false)
 	draw_rect(page, Color("78859d"), false, 1.0)
+
+func _draw_onion(visible: Rect2) -> void:
+	var index: int = document.frames.find(document.active_frame())
+	for neighbor in [index - 1, index + 1]:
+		if neighbor < 0 or neighbor >= document.frames.size():
+			continue
+		var frame: Resource = document.frames[neighbor]
+		var tint := Color("ed6262") if neighbor < index else Color("519ce8")
+		for key in document.composite_keys(frame.id):
+			var rectangle := Rect2(offset + Vector2(key * Document.TILE_SIZE) * zoom, Vector2.ONE * Document.TILE_SIZE * zoom)
+			if not rectangle.intersects(visible):
+				continue
+			var cache_key := Vector3i(frame.id, key.x, key.y)
+			if not onion_textures.has(cache_key):
+				var image: Image = document.composite_tile(key, frame.id)
+				for y in range(Document.TILE_SIZE):
+					for x in range(Document.TILE_SIZE):
+						var alpha := image.get_pixel(x, y).a
+						image.set_pixel(x, y, Color(tint.r, tint.g, tint.b, alpha))
+				onion_textures[cache_key] = ImageTexture.create_from_image(image)
+			draw_texture_rect(onion_textures[cache_key], rectangle, false, Color(1, 1, 1, onion_opacity))

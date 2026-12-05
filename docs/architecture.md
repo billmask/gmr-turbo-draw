@@ -10,7 +10,7 @@
 
 O documento possui estado que futuramente será persistido: dimensões e, nas próximas etapas, pixels, camadas e quadros. Zoom, deslocamento, ajuste à janela, foco, abertura de diálogos e pan são estado temporário da interface. Navegar não modifica o Resource do documento. Criar um documento válido cria outro Resource; uma entrada inválida conserva o anterior.
 
-## Evolução prevista
+## Evolução prevista ao concluir a M1 (registro histórico)
 
 Ferramentas de desenho (M2) receberão coordenadas do documento, convertidas pela visualização, e atuarão somente dentro de seus limites. Controles de menu e painéis não devem gerar traços. Pressão e outros dados da caneta serão tratados na entrada das ferramentas; o suporte físico exige verificação própria.
 
@@ -36,4 +36,30 @@ Durante o gesto, os blocos anteriores e as máscaras ficam na sessão do traço.
 
 `scripts/drawing/pen_diagnostics.gd` coleta eventos apenas quando iniciado explicitamente com `--pen-test`. O modelo informado vem de `TURBO_DRAW_PEN_DEVICE`, sem assumir que qualquer mouse é uma Wacom. O diagnóstico reúne pressão, inclinação e botões sem afirmar validação física com base em eventos simulados. A execução normal não grava telemetria.
 
-Camadas, persistência e animação continuam sendo trabalho futuro. No estado atual, os pixels são conteúdo de uma única superfície. O documento é a futura fronteira de persistência; as texturas da visualização e as máscaras temporárias do gesto não serão parte do formato editável.
+Ao concluir a M2, camadas, persistência e animação ainda eram trabalho futuro; os pixels representavam uma única superfície. O documento é a futura fronteira de persistência; as texturas da visualização e as máscaras temporárias do gesto não serão parte do formato editável.
+
+
+## Implementado na M3
+
+`DrawingLayer` é um Resource com ID estável, nome, visibilidade, opacidade e seus blocos de pixels. `DrawingDocument.layers` ordena de baixo para cima; a lista visual inverte essa ordem. A seleção ativa é separada do conteúdo e não gera edição. A primeira camada existe desde a criação e a última não pode ser removida. O limite é de 128 camadas.
+
+Cada sessão `Stroke` conserva a referência da camada alvo desde o início. Blocos anteriores/depois e o ID da camada são associados à entrada de histórico; selecionar outra camada não redireciona undo/redo. Traços não começam em camada oculta. Edições de camada usam snapshots de metadados e referências estáveis, sem duplicar todo o desenho a cada mudança de nome. Imagens de uma camada criada/importada ou excluída entram no orçamento de memória necessário para desfazer essa operação.
+
+O documento compõe blocos visíveis de baixo para cima com multiplicação de alfa pela opacidade de cada camada. `CanvasView` usa essa composição para suas texturas; `ImageIO` usa a mesma regra para produzir a imagem exportada. Mudanças estruturais invalidam as texturas compostas, e mudanças de pixels invalidam apenas os blocos tocados.
+
+`state_id` identifica um estado de edição, com IDs monotônicos para novas ramificações do histórico. `saved_state_id` identifica o último estado salvo. Isso permite distinguir uma nova edição de um retorno por undo ao estado já gravado, inclusive quando operações antigas são descartadas pelo limite. A seleção ativa e a visualização não alteram esse marcador.
+
+`ProjectStore` lê e grava o contêiner `.tdraw` v1. A leitura valida metadados e os blocos em um documento separado; só o fluxo de interface decide quando instalar esse documento. A gravação verifica o temporário antes do rename, sem apagar o destino primeiro. `ImageIO` valida PNGs antes de convertê-los em blocos e exporta a composição com escrita temporária. Veja [o formato](project-format.md) para regras e limites.
+
+`FileWorkflow` reúne diálogos, erros, caminho atual e a continuação pendente de Novo/Abrir/Sair. Se for necessário salvar antes de continuar, somente o sucesso da gravação executa essa continuação. Cancelar o diálogo ou falhar ao salvar cancela a continuação. `LayerPanel` emite ações; o editor encerra qualquer traço ativo antes de executá-las. A barra lateral possui rolagem para manter as ferramentas utilizáveis na janela mínima.
+
+A suíte de testes usa uma Window embutida em tamanho fixo, com a cena de produção, eventos de entrada e os diálogos reais. Isso isola a geometria do aplicativo do tiling imposto pelo gerenciador de janelas. Capturas do editor vêm do viewport dessa Window; capturas com popups usam a composição do viewport nativo recortada à área de teste. Nenhum arquivo do usuário é aberto nos testes; todos os projetos e PNGs são gerados em uma pasta temporária isolada.
+
+
+## Implementado na M4
+
+`DrawingFrame` possui ID estável, duração e camadas próprias. O documento resolve camadas pelo quadro ativo e conserva IDs do quadro e da camada nas operações de histórico. Duplicação copia imagens; mudanças de metadados usam referências estáveis. `ProjectStore` grava v2 e migra v1 na leitura sem executar conteúdo do arquivo.
+
+`Timeline` emite operações de edição; `Playback` calcula a exposição pelo relógio monotônico, FPS e durações, com avanço modular em loop. A seleção de edição permanece separada do quadro exibido. O editor interrompe a prévia antes de editar ou abrir fluxos de arquivo. `CanvasView` apresenta a composição do quadro exibido e mantém texturas separadas de onion skin coloridas pelo alfa dos vizinhos.
+
+`SequenceExport` produz PNGs e manifesto numa pasta temporária irmã. Confere os PNGs antes da publicação e só substitui pastas reconhecidas, mediante confirmação. Move o destino anterior para backup e tenta restaurá-lo se a publicação falhar; resíduos que não possam ser removidos são informados. A exportação é síncrona e não promete atomicidade perante queda de energia.

@@ -4,13 +4,35 @@ const Document = preload("res://scripts/model/drawing_document.gd")
 var failures := 0
 var checks := 0
 var app: Control
+var stage: Window
+var requested_size := Vector2i(1280, 800)
 
 func _initialize() -> void:
 	# Test windows must not take keyboard focus from a physical drawing session.
 	if DisplayServer.get_name() != "headless":
 		root.unfocusable = true
+		root.unresizable = true
 		root.position = Vector2i(-4096, -4096)
+	# An embedded Window gives a real fixed-size viewport independent of WM tiling.
+	root.gui_embed_subwindows = true
+	stage = Window.new()
+	stage.name = "TestStage"
+	stage.borderless = true
+	stage.gui_embed_subwindows = true
+	root.add_child(stage)
+	stage.position = Vector2i.ZERO
+	stage.show()
 	call_deferred("run")
+
+func resize_window(dimensions: Vector2i) -> void:
+	requested_size = dimensions
+	stage.min_size = Vector2i.ONE
+	stage.max_size = dimensions
+	stage.min_size = dimensions
+	stage.size = dimensions
+	for i in range(5):
+		await process_frame
+	check(stage.size == dimensions, "Janela respeita dimensão solicitada: %dx%d" % [dimensions.x, dimensions.y])
 
 func check(condition: bool, message: String) -> void:
 	checks += 1
@@ -45,23 +67,31 @@ func click(point: Vector2, mouse_button: MouseButton, pressed := true) -> void:
 	mouse_event(point, mouse_button, pressed)
 	await process_frame
 
-func capture(filename: String) -> void:
+func capture(filename: String, include_dialogs := false) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	await process_frame
 	await RenderingServer.frame_post_draw
-	root.get_texture().get_image().save_png("res://docs/validation/" + filename)
+	var image := stage.get_texture().get_image()
+	if include_dialogs:
+		# Embedded popups are composited on the native root viewport.
+		var overlay := root.get_texture().get_image()
+		var region := Rect2i(stage.position, requested_size).intersection(Rect2i(Vector2i.ZERO, overlay.get_size()))
+		image.blit_rect(overlay, region, region.position - stage.position)
+	if image.get_size() != requested_size:
+		check(false, "Captura tem dimensões inesperadas: " + str(image.get_size()))
+	image.save_png("res://docs/validation/" + filename)
 
 func run() -> void:
 	Input.use_accumulated_input = false
-	root.size = Vector2i(1280, 800)
+	await resize_window(Vector2i(1280, 800))
 	app = load("res://scenes/main.tscn").instantiate()
-	root.add_child(app)
+	stage.add_child(app)
 	await process_frame
 	await process_frame
 	check(app.canvas.document == null, "Inicialização sem documento")
 	var file_menu: MenuButton = app.find_children("*", "MenuButton", true, false)[0]
-	check(file_menu.get_popup().is_item_disabled(1), "Salvar indisponível identificado no menu")
+	check(not file_menu.get_popup().is_item_disabled(1), "Salvar disponível após M3")
 	check(not app.brush_button.disabled and not app.eraser_button.disabled, "Ferramentas disponíveis após M2")
 	check(app.canvas.size.x > 300 and app.canvas.size.y > 300, "Área central utilizável")
 	await capture("regression-editor-empty.png")
@@ -135,7 +165,7 @@ func run() -> void:
 	check(is_equal_approx(canvas.zoom, 1.0), "1 retorna a 100%")
 	await key(KEY_F)
 	await capture("regression-editor-document.png")
-	root.size = Vector2i(960, 640)
+	await resize_window(Vector2i(960, 640))
 	await process_frame
 	await process_frame
 	check(canvas.size.x >= 500 and canvas.size.y >= 400, "Layout mínimo 960×640 mantém tela útil")
