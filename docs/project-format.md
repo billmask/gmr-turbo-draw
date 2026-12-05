@@ -1,4 +1,4 @@
-# Projeto Turbo Draw `.tdraw`, versões 1 e 2
+# Projeto Turbo Draw `.tdraw`, versões 1 a 3
 
 Um arquivo `.tdraw` é um ZIP padrão com manifesto JSON UTF-8 e imagens PNG de blocos. Não usa a desserialização de Resources ou scripts. A abertura nunca extrai caminhos para o sistema de arquivos; somente entradas declaradas e canônicas são lidas pelo ZIPReader.
 
@@ -63,7 +63,7 @@ Dimensões, conteúdo e metadados das camadas e seleção ativa são persistidos
 PNG importado é convertido para RGBA8, posicionado em (0,0) numa nova camada e recortado às dimensões atuais. PNG exportado é a composição visível nas dimensões da página, com alfa, sem o quadriculado, sem zoom e sem dados de camadas. Ambos são separados do formato editável.
 
 
-## Manifesto v2 (escrita atual)
+## Manifesto v2
 
 A versão 2 mantém `format`, `width` e `height`, substituindo `layers`/`active_layer_id` da raiz por:
 
@@ -83,7 +83,29 @@ A versão 2 mantém `format`, `width` e `height`, substituindo `layers`/`active_
 
 A raiz contém também `version: 2`. A ordem do array determina a reprodução; IDs não determinam a ordem. Há de 1 a 240 quadros, cada um com 1 a 128 camadas; IDs de quadros são únicos e IDs de camadas são únicos no documento inteiro. Durações são inteiros de 1 a 600 exposições, FPS inteiro de 1 a 120 e loop booleano. Seleções ativas devem existir.
 
-Os blocos usam caminhos `frames/<frame_id>/layers/<layer_id>/<x>_<y>.png`; diretórios opcionais correspondentes são aceitos. Valem os mesmos limites totais de 16384 blocos, 256 MiB e manifesto de 4 MiB da v1, compartilhados por todos os quadros. A leitura v1 cria quadro 1 com duração 1, FPS 12 e loop ativo. A escrita produz apenas v2. Histórico, reprodução e onion skin continuam sendo estado de sessão.
+Os blocos usam caminhos `frames/<frame_id>/layers/<layer_id>/<x>_<y>.png`; diretórios opcionais correspondentes são aceitos. Valem os mesmos limites totais de 16384 blocos, 256 MiB e manifesto de 4 MiB da v1, compartilhados por todos os quadros. A leitura v1 cria quadro 1 com duração 1, FPS 12 e loop ativo. Histórico, reprodução e onion skin continuam sendo estado de sessão.
+
+## Manifesto v3 (escrita atual)
+
+A versão 3 é a v2 com `version: 3` e o objeto obrigatório `grid`:
+
+```json
+"grid": {
+  "mode": "polar",
+  "visible": true,
+  "magnet": false,
+  "spacing_x": 32.0,
+  "spacing_y": 32.0,
+  "origin_x": 256.0,
+  "origin_y": 192.0,
+  "radius_step": 32.0,
+  "angle_step": 15.0
+}
+```
+
+`mode` é `"cartesian"` ou `"polar"`; `visible` e `magnet` são booleanos. Espaçamentos e `radius_step` são números finitos de 2 a 1024, `angle_step` de 1 a 90 graus, e a origem fica dentro da página (0 a largura, 0 a altura), em pixels a partir do canto superior esquerdo. Todos os campos são validados antes de aplicar qualquer um; valores ausentes ou inválidos recusam o arquivo. Projetos v1 e v2 abrem com a grade padrão: cartesiana, oculta, sem ímã, espaçamento 32, passo polar 32 px e 15°, e origem no centro da página. A escrita produz apenas v3. Versões anteriores do aplicativo recusam arquivos v3 como versão futura.
+
+A grade é apresentação e auxílio de desenho. Não altera blocos de pixels e não participa do histórico.
 
 ## Sequência PNG
 

@@ -6,7 +6,7 @@ A referência Wacom representa a experiência de entrada com caneta e pressão e
 
 ## Estado atual
 
-M1, M2 e M3 implementadas: interface Godot, desenho com pressão e histórico, camadas, projetos editáveis e intercâmbio PNG. O Backlog.md registra tarefas, critérios de aceite, dependências e evidências. Não há prazo ou plataforma final de distribuição definidos.
+M1 a M4 implementadas: interface Godot, desenho com pressão e histórico, camadas, projetos editáveis, intercâmbio PNG e animação quadro a quadro. M6 em andamento: formas geométricas e grade cartesiana/polar com ímã implementadas, faltando o teste físico das formas com a mesa. M5 (distribuição e desempenho) ainda não começou. O Backlog.md registra tarefas, critérios de aceite, dependências e evidências. Não há prazo ou plataforma final de distribuição definidos.
 
 ## Milestones
 
@@ -16,9 +16,10 @@ M1, M2 e M3 implementadas: interface Godot, desenho com pressão e histórico, c
 | M2 — Desenho e mesa digitalizadora | Pincel, borracha, cores, pressão da caneta e desfazer/refazer | DRAW-7 a DRAW-9 |
 | M3 — Camadas e arquivos | Composição em camadas, projetos editáveis e importação/exportação PNG | DRAW-10 a DRAW-12 |
 | M4 — Animação 2D | Timeline, quadros, onion skin, reprodução e sequência PNG | DRAW-13 a DRAW-15 |
-| M5 — Distribuição e usabilidade | Medições de desempenho e pacote desktop validado | DRAW-16 a DRAW-17 |
+| M5 — Distribuição e desempenho | Medições de desempenho e pacote desktop validado | DRAW-16 a DRAW-17 |
+| M6 — Usabilidade | Formas geométricas e grade cartesiana ou polar com ímã | DRAW-18 a DRAW-19 |
 
-As milestones M4 e M5 permanecem planejadas e podem ser refinadas antes da execução. Animação significa inicialmente quadro a quadro; rigging, áudio e exportação de vídeo não estão incluídos neste planejamento.
+A M5 permanece planejada e pode ser refinada antes da execução. Animação significa inicialmente quadro a quadro; rigging, áudio e exportação de vídeo não estão incluídos neste planejamento.
 
 ## Primeira milestone: projeto básico da aplicação
 
@@ -85,7 +86,7 @@ O quadriculado representa a transparência e o fundo escuro representa o espaço
 | 1 ou botão 100% | Um pixel do documento por pixel da visualização |
 | Arquivo → Sair | Encerrar a aplicação |
 
-Os atalhos de navegação não atuam durante o diálogo. Navegação não altera o documento. Pincel, borracha e cores estão descritos na seção M2; camadas e arquivos estão descritos na seção M3 e animação permanece planejada na M4.
+Os atalhos de navegação não atuam durante o diálogo. Navegação não altera o documento. Pincel, borracha e cores estão descritos na seção M2; camadas e arquivos estão descritos na seção M3, animação na M4 e formas e grade na M6.
 
 ### Verificar a aplicação
 
@@ -127,7 +128,7 @@ Faça traços fracos e fortes nos três modos de pressão, teste mouse, borracha
 
 A CTL-4100 conectada nesta validação anuncia pressão e dois botões laterais no driver Linux, sem eixos de inclinação nem ferramenta de borracha invertida. A validação física e as limitações estão registradas em [M2](docs/validation/M2.md). Os testes sintéticos são registrados separadamente.
 
-`./bin/test.sh` executa as suítes da M1, M2, M3 e M4; `./bin/test.sh --visual` também renderiza as cenas e gera capturas. A suíte M2 verifica pixels, interpolação, alfa, recorte, histórico, pressão simulada e integração com os controles. Os testes de regressão geram imagens com prefixo `regression-`, preservando as evidências originais da M1.
+`./bin/test.sh` executa as suítes da M1, M2, M3, M4 e M6; `./bin/test.sh --visual` também renderiza as cenas e gera capturas. A suíte M2 verifica pixels, interpolação, alfa, recorte, histórico, pressão simulada e integração com os controles. Os testes de regressão geram imagens com prefixo `regression-`, preservando as evidências originais da M1.
 
 
 ## Camadas e arquivos (M3)
@@ -174,10 +175,47 @@ A timeline inferior mostra os quadros na ordem de reprodução. Clique no quadro
 
 **Onion** mostra o quadro anterior em vermelho e o próximo em azul, com opacidade ajustável. Nas extremidades há somente o vizinho existente; não há retorno circular. A prévia esconde essas referências. Elas não alteram pixels e não aparecem em PNGs ou sequências exportadas.
 
-Salvar grava todos os quadros, suas camadas, ordem, durações, FPS e loop em `.tdraw` v2. Projetos v1 abrem como um único quadro e passam a v2 ao salvar. São permitidos até 240 quadros, com 128 camadas por quadro e os limites totais de pixels/arquivo descritos no [formato](docs/project-format.md).
+Salvar grava todos os quadros, suas camadas, ordem, durações, FPS e loop em `.tdraw` (v3 desde a M6, que acrescenta a grade). Projetos v1 abrem como um único quadro; v1 e v2 passam a v3 ao salvar. São permitidos até 240 quadros, com 128 camadas por quadro e os limites totais de pixels/arquivo descritos no [formato](docs/project-format.md).
 
 ### Exportar sequência
 
 Em **Arquivo → Exportar sequência PNG**, escolha uma pasta pai e um nome para a subpasta da animação. Ela recebe `frame_0001.png`, `frame_0002.png` etc., nas dimensões do documento, mais `sequence.json` com FPS, loop, ordem e durações. Cada arquivo representa um quadro lógico; durações maiores não duplicam PNGs. Ao reconstruir, mostre cada PNG por `duration_ticks / fps` segundos.
 
 A substituição exige confirmação e aceita somente uma pasta de sequência reconhecida, sem arquivos estranhos. A exportação prepara uma pasta temporária antes de substituir o destino e informa falhas, preservando a sequência anterior. Exportar não limpa alterações nem substitui o projeto editável. Consulte [a validação M4](docs/validation/M4.md).
+
+
+## Formas e grade (M6)
+
+### Formas geométricas
+
+Escolha uma forma na paleta **FORMAS**, no painel de ferramentas, ou pelo atalho. Encoste a caneta (ou pressione o botão esquerdo) na página, arraste e solte. Durante o arrasto aparece uma prévia; os pixels só mudam ao soltar.
+
+| Forma | Atalho | Arrasto define | Com Shift |
+| --- | --- | --- | --- |
+| Reta | L | início e fim | ângulo em múltiplos de 45° |
+| Retângulo | R | caixa entre os cantos | quadrado |
+| Quadrado | Q | lado pelo maior eixo | — (sempre regular) |
+| Losango | D | caixa; vértices nos pontos médios | diagonais iguais |
+| Triângulo | T | caixa; vértice superior central | equilátero |
+| Círculo | C | diâmetro pelo maior eixo | — (sempre regular) |
+| Elipse | O | caixa | círculo |
+
+- **Alt** usa o ponto inicial como centro da forma (na reta, como ponto médio). Alguns gerenciadores de janela do Linux usam Alt + arrasto para mover janelas.
+- **Preencher · P** alterna entre contorno e forma preenchida. A reta é sempre contorno.
+- A forma usa a cor, o tamanho e a opacidade atuais, afeta somente a camada ativa e é recortada à página. A pressão não altera formas.
+- Ponta invertida ou botão lateral mapeado para direito transformam a forma em borracha.
+- **Esc** ou perda de foco cancela a prévia. Clique sem arrasto não cria forma. Cada forma é uma operação de Desfazer.
+- **B** ou **E** voltam ao pincel ou à borracha.
+
+### Grade cartesiana ou polar
+
+O painel **GRADE**, na barra lateral, controla:
+
+- **Mostrar grade · Shift+G** e **Ímã da grade · G**.
+- **Cartesiana (x, y)**: espaçamento X e Y em pixels do documento.
+- **Polar (r, θ)**: passo do raio em pixels e passo do ângulo em graus. A grade mostra círculos concêntricos e raios a partir da origem.
+- **Origem X/Y**: posição da origem, em pixels a partir do canto superior esquerdo da página. Novos documentos começam com a origem no centro.
+
+As coordenadas do cursor aparecem ao lado do zoom: `x · y` na cartesiana ou `r · θ` na polar. Elas são relativas à origem, com **Y para cima** e ângulo anti-horário a partir do eixo X, como num gráfico de matemática. Com o ímã ligado, o início e o fim de cada forma encaixam no ponto mais próximo da grade: interseção cartesiana, ou raio e ângulo arredondados na polar. Um marcador laranja mostra o ponto de encaixe. O pincel livre não é afetado.
+
+A grade e o marcador são apenas visualização: não entram nos pixels, no PNG nem na sequência exportada. As configurações são salvas no projeto `.tdraw` e marcam o documento como alterado, mas não ocupam o histórico de Desfazer. Espaçamentos e passo do raio vão de 2 a 1024 px, e o passo do ângulo de 1° a 90°. Quando o zoom deixa as linhas muito próximas, a tela mostra uma a cada duas, quatro etc. Consulte [a validação M6](docs/validation/M6.md).

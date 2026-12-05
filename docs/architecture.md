@@ -63,3 +63,13 @@ A suíte de testes usa uma Window embutida em tamanho fixo, com a cena de produ�
 `Timeline` emite operações de edição; `Playback` calcula a exposição pelo relógio monotônico, FPS e durações, com avanço modular em loop. A seleção de edição permanece separada do quadro exibido. O editor interrompe a prévia antes de editar ou abrir fluxos de arquivo. `CanvasView` apresenta a composição do quadro exibido e mantém texturas separadas de onion skin coloridas pelo alfa dos vizinhos.
 
 `SequenceExport` produz PNGs e manifesto numa pasta temporária irmã. Confere os PNGs antes da publicação e só substitui pastas reconhecidas, mediante confirmação. Move o destino anterior para backup e tenta restaurá-lo se a publicação falhar; resíduos que não possam ser removidos são informados. A exportação é síncrona e não promete atomicidade perante queda de energia.
+
+
+## Implementado na M6
+
+`scripts/drawing/shape.gd` contém a geometria pura das sete formas: transforma início, fim e modificadores (proporcional, centrado) em polígonos ou na reta. A rasterização usa `Stroke`: o contorno passa pelos mesmos segmentos interpolados, máscara de cobertura máxima, recorte, borracha e histórico do pincel; o preenchimento usa `Stroke.fill_polygon`, varredura por linhas com quatro subamostras verticais e cobertura horizontal exata. Ambos escrevem pela mesma rotina de pixel e geram uma única entrada de histórico.
+
+`CanvasView` mantém `shape_kind` (−1 para traço livre) e o estado do arrasto. Enquanto arrasta, guarda apenas início, fim e modificadores e desenha a prévia em coordenadas de tela, sem tocar no documento. Soltar grava a forma; Esc, perda de foco e qualquer ação que chame `finish_stroke` cancelam.
+
+`scripts/model/drawing_grid.gd` pertence ao documento e é persistido no `.tdraw` v3. Faz o encaixe cartesiano ou polar, converte pontos em coordenadas relativas à origem (Y para cima, ângulo anti-horário) e valida os dados antes de aplicá-los. `DrawingDocument.update_grid` aplica mudanças e marca `settings_modified`, considerado por `is_modified` e limpo ao salvar, sem criar entrada de histórico. `CanvasView` desenha a grade só na área visível da página, espaçando as linhas por potências de dois quando o zoom as aproxima; grade e marcador de encaixe nunca entram na composição. O editor sincroniza o painel GRADE ao instalar um documento, ignorando sinais emitidos pela própria sincronização.
+

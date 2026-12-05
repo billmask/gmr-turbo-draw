@@ -3,7 +3,7 @@ extends RefCounted
 const Document = preload("res://scripts/model/drawing_document.gd")
 const Layer = preload("res://scripts/model/drawing_layer.gd")
 const FORMAT := "gmr-turbo-draw"
-const VERSION := 2
+const VERSION := 3
 const MAX_ARCHIVE_BYTES := 256 * 1024 * 1024
 const MAX_MANIFEST_BYTES := 4 * 1024 * 1024
 const MAX_TILES := 16384
@@ -99,7 +99,7 @@ static func _read_manifest(reader: ZIPReader, entries: Dictionary) -> Dictionary
 	if parser.parse(reader.read_file("manifest.json").get_string_from_utf8()) != OK or not parser.data is Dictionary:
 		return _failure("Manifesto JSON inválido.")
 	var data: Dictionary = parser.data
-	if data.get("format") != FORMAT or not _integer(data.get("version")) or (data.version != 1 and data.version != VERSION):
+	if data.get("format") != FORMAT or not _integer(data.get("version")) or data.version < 1 or data.version > VERSION:
 		return _failure("Formato ou versão de projeto não suportado.")
 	if not _integer(data.get("width")) or not _integer(data.get("height")) or data.width < 1 or data.height < 1 or data.width > Document.MAX_DIMENSION or data.height > Document.MAX_DIMENSION:
 		return _failure("Dimensões do projeto inválidas.")
@@ -144,6 +144,10 @@ static func _read_manifest(reader: ZIPReader, entries: Dictionary) -> Dictionary
 	if entries.size() != expected.size() or not frame_ids.has(active):
 		return _failure("Quadro ativo ou conteúdo extra do arquivo inválido.")
 	document.active_frame_id = active
+	if data.version >= 3:
+		var grid_error: String = document.grid.apply(data.get("grid"), document.dimensions)
+		if not grid_error.is_empty():
+			return _failure(grid_error)
 	return {"document": document}
 
 static func _read_layers(frame_spec: Dictionary, frame: Resource, document: Resource, reader: ZIPReader, entries: Dictionary, expected: Dictionary, ids: Dictionary, totals: Dictionary, prefix: String) -> String:
@@ -212,7 +216,7 @@ static func save_project(document: Resource, path: String) -> String:
 	if path.is_empty():
 		return "Escolha um caminho para salvar."
 	var data := {"format": FORMAT, "version": VERSION, "width": document.dimensions.x, "height": document.dimensions.y,
-		"active_frame_id": document.active_frame_id, "fps": document.fps, "loop": document.loop, "frames": []}
+		"active_frame_id": document.active_frame_id, "fps": document.fps, "loop": document.loop, "grid": document.grid.to_dictionary(), "frames": []}
 	var count := 0
 	for frame in document.frames:
 		var frame_spec := {"id": frame.id, "duration_ticks": frame.duration_ticks, "active_layer_id": frame.active_layer_id, "layers": []}

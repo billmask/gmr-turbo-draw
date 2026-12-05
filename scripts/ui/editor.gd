@@ -7,6 +7,9 @@ const FileWorkflow = preload("res://scripts/ui/file_workflow.gd")
 const Timeline = preload("res://scripts/ui/timeline.gd")
 const Playback = preload("res://scripts/animation/playback.gd")
 const CanvasView = preload("res://scripts/ui/canvas_view.gd")
+const Shape = preload("res://scripts/drawing/shape.gd")
+const Grid = preload("res://scripts/model/drawing_grid.gd")
+const SHAPE_LABELS := ["Reta", "Retâng.", "Quadr.", "Losango", "Triâng.", "Círculo", "Elipse"]
 var canvas: Control
 var document_info: Label
 var zoom_info: Label
@@ -29,6 +32,16 @@ var layer_panel: VBoxContainer
 var files: Node
 var timeline: VBoxContainer
 var playback: Node
+var shape_buttons: Array[Button] = []
+var fill_input: CheckBox
+var coord_info: Label
+var grid_visible_input: CheckBox
+var grid_magnet_input: CheckBox
+var grid_mode_input: OptionButton
+var cartesian_box: VBoxContainer
+var polar_box: VBoxContainer
+var grid_inputs: Dictionary = {}
+var syncing_grid := false
 
 func _ready() -> void:
 	Input.use_accumulated_input = false
@@ -54,7 +67,7 @@ func _ready() -> void:
 	var brand := label("TURBO DRAW", 22)
 	brand.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(brand)
-	header.add_child(label("ESTÚDIO 2D  /  M4", 13))
+	header.add_child(label("ESTÚDIO 2D  /  M6", 13))
 	var menus := HBoxContainer.new()
 	column.add_child(menus)
 	var file_menu := MenuButton.new()
@@ -77,13 +90,20 @@ func _ready() -> void:
 	menus.add_child(button("100% · 1", reset_canvas))
 	zoom_info = label("—", 14)
 	menus.add_child(zoom_info)
+	coord_info = label("", 14)
+	coord_info.custom_minimum_size.x = 190
+	menus.add_child(coord_info)
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 12)
 	column.add_child(body)
+	var tool_scroll := ScrollContainer.new()
+	tool_scroll.custom_minimum_size.x = 150
+	tool_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body.add_child(tool_scroll)
 	var tools := VBoxContainer.new()
-	tools.custom_minimum_size.x = 142
-	body.add_child(tools)
+	tools.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tool_scroll.add_child(tools)
 	tools.add_child(label("FERRAMENTAS", 13))
 	brush_button = button("Pincel · B", func(): select_tool(false))
 	brush_button.toggle_mode = true
@@ -92,6 +112,23 @@ func _ready() -> void:
 	eraser_button = button("Borracha · E", func(): select_tool(true))
 	eraser_button.toggle_mode = true
 	tools.add_child(eraser_button)
+	tools.add_child(label("FORMAS", 13))
+	var shapes := GridContainer.new()
+	shapes.columns = 2
+	tools.add_child(shapes)
+	for kind in range(Shape.NAMES.size()):
+		var shape_button := button("%s %s" % [SHAPE_LABELS[kind], Shape.KEY_LABELS[kind]], select_shape.bind(kind))
+		shape_button.toggle_mode = true
+		shape_button.tooltip_text = "%s (%s) · arraste na página\nShift: proporção · Alt: a partir do centro · Esc: cancelar" % [Shape.NAMES[kind], Shape.KEY_LABELS[kind]]
+		shape_button.add_theme_font_size_override("font_size", 12)
+		shape_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		shape_button.clip_text = true
+		shapes.add_child(shape_button)
+		shape_buttons.append(shape_button)
+	fill_input = CheckBox.new()
+	fill_input.text = "Preencher · P"
+	fill_input.toggled.connect(func(value: bool): canvas.shape_filled = value)
+	tools.add_child(fill_input)
 	tools.add_child(label("Cor", 13))
 	color_button = ColorPickerButton.new()
 	color_button.color = Color("293b69")
@@ -130,6 +167,7 @@ func _ready() -> void:
 	canvas.input_sample.connect(_pen_sample)
 	canvas.stroke_finished.connect(diagnostics.stroke_finished)
 	canvas.view_changed.connect(func(): zoom_info.text = "%d%%" % roundi(canvas.zoom * 100) if canvas.document != null else "—")
+	canvas.cursor_moved.connect(_cursor_moved)
 	var sidebar := ScrollContainer.new()
 	sidebar.custom_minimum_size.x = 230
 	sidebar.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -144,6 +182,8 @@ func _ready() -> void:
 	layer_panel = LayerPanel.new()
 	layer_panel.operation_requested.connect(_edit_action)
 	panel.add_child(layer_panel)
+	panel.add_child(HSeparator.new())
+	_build_grid_panel(panel)
 	panel.add_child(HSeparator.new())
 	panel.add_child(label("HISTÓRICO", 13))
 	undo_button = button("Desfazer · Ctrl+Z", undo)
@@ -266,6 +306,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			undo()
 	elif event.ctrl_pressed and event.keycode == KEY_Y:
 		redo()
+	elif event.keycode == KEY_G and not event.ctrl_pressed and not event.alt_pressed:
+		if event.shift_pressed:
+			set_grid({"visible": not grid_visible_input.button_pressed})
+		else:
+			set_grid({"magnet": not grid_magnet_input.button_pressed})
+	elif event.keycode in Shape.KEYS and not event.ctrl_pressed and not event.alt_pressed and not event.shift_pressed:
+		select_shape(Shape.KEYS.find(event.keycode))
+	elif event.keycode == KEY_P and not event.ctrl_pressed and not event.alt_pressed:
+		fill_input.button_pressed = not fill_input.button_pressed
 	elif event.keycode == KEY_B and not event.ctrl_pressed and not event.alt_pressed:
 		select_tool(false)
 	elif event.keycode == KEY_E and not event.ctrl_pressed and not event.alt_pressed:
@@ -289,8 +338,106 @@ func reset_canvas() -> void:
 func select_tool(erasing: bool) -> void:
 	canvas.finish_stroke()
 	canvas.eraser = erasing
-	brush_button.button_pressed = not erasing
-	eraser_button.button_pressed = erasing
+	canvas.shape_kind = -1
+	_update_tool_buttons()
+
+func select_shape(kind: int) -> void:
+	canvas.finish_stroke()
+	canvas.eraser = false
+	canvas.shape_kind = kind
+	_update_tool_buttons()
+
+func _update_tool_buttons() -> void:
+	brush_button.button_pressed = canvas.shape_kind < 0 and not canvas.eraser
+	eraser_button.button_pressed = canvas.shape_kind < 0 and canvas.eraser
+	for kind in range(shape_buttons.size()):
+		shape_buttons[kind].button_pressed = canvas.shape_kind == kind
+	canvas.queue_redraw()
+
+func _build_grid_panel(panel: VBoxContainer) -> void:
+	panel.add_child(label("GRADE", 13))
+	grid_visible_input = CheckBox.new()
+	grid_visible_input.text = "Mostrar grade · Shift+G"
+	grid_visible_input.toggled.connect(func(value: bool): set_grid({"visible": value}))
+	panel.add_child(grid_visible_input)
+	grid_magnet_input = CheckBox.new()
+	grid_magnet_input.text = "Ímã da grade · G"
+	grid_magnet_input.toggled.connect(func(value: bool): set_grid({"magnet": value}))
+	panel.add_child(grid_magnet_input)
+	grid_mode_input = OptionButton.new()
+	grid_mode_input.add_item("Cartesiana (x, y)")
+	grid_mode_input.add_item("Polar (r, θ)")
+	grid_mode_input.item_selected.connect(func(index: int): set_grid({"mode": Grid.MODE_NAMES[index]}))
+	panel.add_child(grid_mode_input)
+	cartesian_box = VBoxContainer.new()
+	panel.add_child(cartesian_box)
+	_grid_number(cartesian_box, "spacing_x", "Espaço X · px", Grid.MIN_STEP, Grid.MAX_STEP)
+	_grid_number(cartesian_box, "spacing_y", "Espaço Y · px", Grid.MIN_STEP, Grid.MAX_STEP)
+	polar_box = VBoxContainer.new()
+	panel.add_child(polar_box)
+	_grid_number(polar_box, "radius_step", "Passo do raio · px", Grid.MIN_STEP, Grid.MAX_STEP)
+	_grid_number(polar_box, "angle_step", "Passo do ângulo · °", Grid.MIN_ANGLE, Grid.MAX_ANGLE)
+	_grid_number(panel, "origin_x", "Origem X · px", 0, DrawingDocument.MAX_DIMENSION)
+	_grid_number(panel, "origin_y", "Origem Y · px", 0, DrawingDocument.MAX_DIMENSION)
+	_sync_grid()
+
+func _grid_number(parent: Container, field: String, title: String, low: float, high: float) -> void:
+	var row := HBoxContainer.new()
+	parent.add_child(row)
+	var caption := label(title, 13)
+	caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(caption)
+	var input := SpinBox.new()
+	input.min_value = low
+	input.max_value = high
+	input.step = 1
+	input.custom_minimum_size.x = 86
+	input.value_changed.connect(func(value: float): set_grid({field: value}))
+	row.add_child(input)
+	grid_inputs[field] = input
+
+func set_grid(values: Dictionary) -> void:
+	if syncing_grid:
+		return
+	if canvas.document == null:
+		_sync_grid()
+		return
+	canvas.cancel_shape()
+	var error: String = canvas.document.update_grid(values)
+	if not error.is_empty():
+		push_warning(error)
+	_sync_grid()
+	canvas.queue_redraw()
+
+func _sync_grid() -> void:
+	var document: Resource = canvas.document
+	var enabled := document != null
+	var grid = document.grid if enabled else Grid.new()
+	grid_visible_input.set_pressed_no_signal(grid.visible)
+	grid_magnet_input.set_pressed_no_signal(grid.magnet)
+	grid_mode_input.select(grid.mode)
+	var values: Dictionary = grid.to_dictionary()
+	# Changing a SpinBox range can clamp and emit value_changed.
+	syncing_grid = true
+	for field in grid_inputs:
+		var input: SpinBox = grid_inputs[field]
+		if field == "origin_x" or field == "origin_y":
+			input.max_value = document.dimensions[0 if field == "origin_x" else 1] if enabled else DrawingDocument.MAX_DIMENSION
+		input.set_value_no_signal(values[field])
+		input.editable = enabled
+	syncing_grid = false
+	for control in [grid_visible_input, grid_magnet_input, grid_mode_input]:
+		control.disabled = not enabled
+	cartesian_box.visible = grid.mode == Grid.Mode.CARTESIAN
+	polar_box.visible = grid.mode == Grid.Mode.POLAR
+	if enabled and canvas.hovering:
+		_cursor_moved(canvas.hover_point, true)
+
+func _cursor_moved(point: Vector2, inside: bool) -> void:
+	if canvas.document == null or not inside:
+		coord_info.text = ""
+		return
+	coord_info.text = canvas.document.grid.describe(canvas.snap_point(point) if canvas.shape_kind >= 0 else point)
 
 func undo() -> void:
 	if playback.playing:
@@ -342,6 +489,7 @@ func install_document(document: Resource, path: String) -> void:
 	layer_panel.bind(document)
 	timeline.bind(document)
 	playback.bind(document)
+	_sync_grid()
 	_update_history()
 	canvas.grab_focus()
 
