@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$project_root"
+if [[ ! -x node_modules/.bin/backlog ]]; then
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo 'Instale Node.js e npm para executar o Backlog.md.' >&2
+    exit 1
+  fi
+  echo 'Instalando as dependências do Backlog.md...' >&2
+  if [[ -f package-lock.json ]]; then
+    npm ci --include=dev
+  else
+    npm install --include=dev
+  fi
+  if [[ ! -x node_modules/.bin/backlog ]]; then
+    echo 'A instalação não disponibilizou o executável do Backlog.md.' >&2
+    exit 1
+  fi
+fi
+exec ./node_modules/.bin/backlog "$@"

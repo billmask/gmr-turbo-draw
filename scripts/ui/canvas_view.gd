@@ -1,0 +1,208 @@
+extends Control
+
+signal view_changed
+signal input_sample(info: Dictionary)
+signal stroke_finished
+const Stroke = preload("res://scripts/drawing/stroke.gd")
+const Document = preload("res://scripts/model/drawing_document.gd")
+var brush_color := Color("293b69")
+var brush_size := 20.0
+var brush_opacity := 1.0
+var eraser := false
+var pressure_mode := 1
+var pen_inverted := false
+var side_button := false
+var last_pressure := 0.0
+var stroke: RefCounted
+var stroke_has_samples := false
+var textures: Dictionary = {}
+var dirty_tiles: Dictionary = {}
+const MIN_ZOOM := 0.05
+const MAX_ZOOM := 16.0
+var document: Resource
+var zoom := 1.0
+var offset := Vector2.ZERO
+var fitting := true
+var panning := false
+
+func _ready() -> void:
+	clip_contents = true
+	focus_mode = Control.FOCUS_ALL
+	mouse_default_cursor_shape = Control.CURSOR_CROSS
+	resized.connect(_on_resized)
+
+func set_document(value: Resource) -> void:
+	finish_stroke()
+	if document != null:
+		document.pixels_changed.disconnect(_pixels_changed)
+	document = value
+	textures.clear()
+	dirty_tiles.clear()
+	if document != null:
+		document.pixels_changed.connect(_pixels_changed)
+		_pixels_changed(document.tiles.keys())
+	fit_document()
+
+func fit_document() -> void:
+	fitting = true
+	if document != null:
+		var available := (size - Vector2(64, 64)).max(Vector2.ONE)
+		var dimensions := Vector2(document.dimensions)
+		zoom = clampf(minf(available.x / dimensions.x, available.y / dimensions.y), MIN_ZOOM, MAX_ZOOM)
+		center_document()
+	refresh()
+
+func center_document() -> void:
+	offset = (size - Vector2(document.dimensions) * zoom) / 2.0
+
+func actual_size() -> void:
+	if document == null:
+		return
+	fitting = false
+	zoom = 1.0
+	center_document()
+	refresh()
+
+func zoom_at(point: Vector2, factor: float) -> void:
+	if document == null:
+		return
+	fitting = false
+	var document_point := (point - offset) / zoom
+	zoom = clampf(zoom * factor, MIN_ZOOM, MAX_ZOOM)
+	offset = point - document_point * zoom
+	refresh()
+
+func pan(delta: Vector2) -> void:
+	if document == null:
+		return
+	fitting = false
+	offset += delta
+	refresh()
+
+func refresh() -> void:
+	queue_redraw()
+	view_changed.emit()
+
+func _on_resized() -> void:
+	if fitting:
+		fit_document()
+	else:
+		refresh()
+
+func _pixels_changed(keys: Array) -> void:
+	for key in keys:
+		dirty_tiles[key] = true
+	queue_redraw()
+
+func _effective_pressure() -> float:
+	# Mouse backends can report zero pressure. Keep mouse drawing usable.
+	return last_pressure if last_pressure > 0 else 1.0
+
+func _sample_motion(event: InputEventMouseMotion) -> void:
+	last_pressure = event.pressure
+	pen_inverted = event.pen_inverted
+	input_sample.emit({"kind": "motion", "pressure": event.pressure,
+		"tilt_x": event.tilt.x, "tilt_y": event.tilt.y,
+		"inverted": event.pen_inverted, "contact": bool(event.button_mask & MOUSE_BUTTON_MASK_LEFT)})
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		input_sample.emit({"kind": "button", "button": event.button_index, "pressed": event.pressed})
+		if event.pressed:
+			grab_focus()
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			side_button = event.pressed
+			accept_event()
+		elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+			if stroke == null:
+				zoom_at(event.position, 1.15)
+			accept_event()
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
+			if stroke == null:
+				zoom_at(event.position, 1.0 / 1.15)
+			accept_event()
+		elif event.button_index == MOUSE_BUTTON_MIDDLE or (event.button_index == MOUSE_BUTTON_LEFT and (Input.is_physical_key_pressed(KEY_SPACE) or panning)):
+			finish_stroke()
+			panning = event.pressed
+			accept_event()
+		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and document != null:
+			var point: Vector2 = (event.position - offset) / zoom
+			if Rect2(Vector2.ZERO, Vector2(document.dimensions)).has_point(point):
+				stroke = Stroke.new(document, point, brush_color, brush_size, brush_opacity,
+					eraser or pen_inverted or side_button, pressure_mode)
+				stroke_has_samples = false
+			accept_event()
+	elif event is InputEventMouseMotion:
+		_sample_motion(event)
+		if panning:
+			pan(event.relative)
+			accept_event()
+
+func finish_stroke() -> void:
+	if stroke == null:
+		return
+	if not stroke_has_samples:
+		stroke.add_point(stroke.previous, _effective_pressure(), true)
+	stroke.finish()
+	stroke = null
+	stroke_has_samples = false
+	stroke_finished.emit()
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and stroke != null:
+		_sample_motion(event)
+		if not stroke_has_samples:
+			stroke.erase = eraser or pen_inverted or side_button
+		stroke.add_point((event.position - global_position - offset) / zoom, _effective_pressure(), not stroke_has_samples)
+		stroke_has_samples = true
+		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton and not event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if stroke != null:
+				if stroke_has_samples:
+					stroke.add_point((event.position - global_position - offset) / zoom, stroke.previous_pressure)
+				finish_stroke()
+			panning = false
+		elif event.button_index == MOUSE_BUTTON_MIDDLE:
+			panning = false
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			side_button = false
+	if event is InputEventKey and event.physical_keycode == KEY_SPACE and not event.pressed:
+		panning = false
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		finish_stroke()
+		panning = false
+		side_button = false
+		last_pressure = 0.0
+
+func _draw() -> void:
+	draw_rect(Rect2(Vector2.ZERO, size), Color("171c26"))
+	if document == null:
+		return
+	var page := Rect2(offset, Vector2(document.dimensions) * zoom)
+	draw_rect(Rect2(page.position + Vector2(5, 7), page.size), Color(0, 0, 0, 0.3))
+	# Only paint visible squares; cost depends on viewport, not document dimensions.
+	var visible := page.intersection(Rect2(Vector2.ZERO, size))
+	var tile := 16.0
+	var start := ((visible.position - offset) / tile).floor()
+	var end := ((visible.end - offset) / tile).ceil()
+	for y in range(int(start.y), int(end.y)):
+		for x in range(int(start.x), int(end.x)):
+			var square := Rect2(offset + Vector2(x, y) * tile, Vector2.ONE * tile).intersection(page)
+			var color := Color("d6d8de") if (x + y) % 2 == 0 else Color("b8bdc8")
+			draw_rect(square, color)
+	for key in dirty_tiles:
+		if not document.tiles.has(key):
+			textures.erase(key)
+		elif textures.has(key):
+			textures[key].update(document.tiles[key])
+		else:
+			textures[key] = ImageTexture.create_from_image(document.tiles[key])
+	dirty_tiles.clear()
+	for key in textures:
+		var tile_rect := Rect2(offset + Vector2(key * Document.TILE_SIZE) * zoom, Vector2.ONE * Document.TILE_SIZE * zoom)
+		if tile_rect.intersects(visible):
+			draw_texture_rect(textures[key], tile_rect, false)
+	draw_rect(page, Color("78859d"), false, 1.0)

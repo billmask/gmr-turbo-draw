@@ -1,0 +1,30 @@
+# Godot
+.godot/
+/export/
+/exports/
+/build/
+/dist/
+export_credentials.cfg
+
+# Ferramentas de planejamento
+node_modules/
+
+# Arquivos locais
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.swp
+*~
+
+# Diagnósticos de sessões locais
+.local/
+
+# Configurações privadas de agentes e credenciais
+/.agents/
+/.codex/
+/.aws/
+.env
+.env.*
+!.env.example
+!.env.*.example

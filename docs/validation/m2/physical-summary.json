@@ -1,0 +1,44 @@
+{
+  "source": "application input; physical session requested by --pen-test",
+  "device_model_user_reported": "Wacom CTL-4100 Intuos S",
+  "godot": "4.7.2-stable (official)",
+  "system": "Linux",
+  "distribution": "Arch Linux",
+  "display": "X11",
+  "started_utc": "2026-12-05T13:46:48",
+  "updated_utc": "2026-12-05T13:54:28",
+  "motion_count": 17345,
+  "contact_motion_count": 11204,
+  "positive_pressure_min": 0.00910963583737612,
+  "pressure_max": 1.0,
+  "tilt_seen": false,
+  "inverted_seen": false,
+  "buttons": {
+    "1": true
+  },
+  "strokes_finished": 81,
+  "positive_pressure_bucket_count": 72,
+  "raw_snapshot_sha256": "37fed8c8e072847562a50f2a070288c835b8fcabdfd2482f6257c3db23682e33",
+  "raw_snapshot_local_path": ".local/pen-test-m2-evidence.json",
+  "detail_samples_count": 4096,
+  "result": "Physical application session received nonconstant contact pressure from the user-reported connected Wacom; drawing was visually inspected. This does not validate unsupported tilt or inverted eraser.",
+  "capabilities": {
+    "Wacom Intuos S Pen": {
+      "abs": {
+        "ABS_X": true,
+        "ABS_Y": true,
+        "ABS_PRESSURE": true,
+        "ABS_DISTANCE": true,
+        "ABS_TILT_X": false,
+        "ABS_TILT_Y": false
+      },
+      "key": {
+        "BTN_TOOL_PEN": true,
+        "BTN_TOOL_RUBBER": false,
+        "BTN_TOUCH": true,
+        "BTN_STYLUS": true,
+        "BTN_STYLUS2": true
+      }
+    }
+  }
+}

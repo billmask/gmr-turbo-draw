@@ -1,0 +1,12 @@
+{
+  "name": "gmr-turbo-draw-planning",
+  "private": true,
+  "scripts": {
+    "backlog": "backlog",
+    "board": "backlog board",
+    "backlog:web": "backlog browser"
+  },
+  "devDependencies": {
+    "backlog.md": "1.55.3"
+  }
+}
